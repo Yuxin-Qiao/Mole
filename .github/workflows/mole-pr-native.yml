@@ -1,0 +1,112 @@
+name: Mole native PR closeout
+on:
+  push:
+    branches: [codex/verify-pr-next]
+permissions:
+  contents: read
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    env:
+      TERM: xterm-256color
+      MOLE_TEST_NO_AUTH: '1'
+      EXPECTED_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.26.10'
+      - name: Install native test tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq bats shellcheck sqlite3
+      - name: Run native suite on combined Linux tree
+        run: |
+          test "$(uname -m)" = "$EXPECTED_ARCH"
+          mkdir -p "$RUNNER_TEMP/mole-checks"
+          bash .github/native-closeout/run.sh "$RUNNER_TEMP/mole-checks" || status=$?
+          for log in "$RUNNER_TEMP/mole-checks/"*.txt "$RUNNER_TEMP/mole-checks/"*.tsv "$RUNNER_TEMP/mole-checks/"*.log; do
+            if [ -f "$log" ]; then printf '\n%s\n' "$(basename "$log")"; cat "$log"; fi
+          done
+          exit "${status:-0}"
+      - name: Recheck Analyze launch and process cache
+        if: success()
+        run: |
+          go test -count=3 -run 'TestOverviewSnapshotAcrossProcesses|TestOverviewWriteRefusesBusyLockWithoutChangingSnapshot|TestHomeBrowseUsesFullScanDespiteOverviewSnapshot' -v ./cmd/analyze
+          go test -count=3 -run '^TestNetworkRatesUseEachInterfacesLastSample$' -v ./cmd/status
+          scratch="$(mktemp -d)"
+          mkdir -p "$scratch/-leading" "$scratch/other"
+          repo="$PWD"
+          cd "$scratch"
+          "$repo/mole" analyze --json -- -leading > valid.json
+          python3 -m json.tool < valid.json > /dev/null
+          if "$repo/mole" analyze --json "$scratch/-leading" "$scratch/other" > invalid.json 2> invalid.err; then
+            echo "extra path unexpectedly accepted" >&2
+            exit 1
+          fi
+          test ! -s invalid.json
+          test -s invalid.err
+      - name: Confirm the process fixture fails on the unpatched Linux branch
+        run: |
+          original=8885b00e19ce53e0abcc9aff84f42dbf55d82534
+          git worktree add --detach "$RUNNER_TEMP/original" "$original"
+          sed '/^func TestOverviewWriteRefusesBusyLockWithoutChangingSnapshot/,$d' cmd/analyze/overview_cache_process_test.go |
+            sed '/"golang.org\/x\/sys\/unix"/d' > "$RUNNER_TEMP/original/cmd/analyze/overview_cache_process_test.go"
+          cd "$RUNNER_TEMP/original"
+          if go test -count=1 -run '^TestOverviewSnapshotAcrossProcesses$' -v ./cmd/analyze > "$RUNNER_TEMP/cache-baseline.log" 2>&1; then
+            echo 'Expected an assertion failure on the original branch' >&2
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/cache-baseline.log"
+          grep -F 'got "100 300", want "200 300"' "$RUNNER_TEMP/cache-baseline.log"
+
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [parallel, serial]
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      TERM: xterm-256color
+      MOLE_TEST_NO_AUTH: '1'
+      MOLE_TEST_JOBS: '4'
+      SUITE: ${{ matrix.suite }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.26.10'
+      - name: Install test tools
+        run: brew install bats-core shellcheck coreutils parallel fd
+      - name: Run the macOS combination suite
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/macos-mole" 9cbebedebcfa09b00ffd349317d10bbfebfcef89
+          cd "$RUNNER_TEMP/macos-mole"
+          serial_files=()
+          other_files=()
+          while IFS= read -r file; do
+            case "${file#tests/}" in
+              core_performance.bats|regression.bats|core_safe_functions.bats|clean_system_caches.bats|optimize.bats|uninstall_menu.bats|cli.bats|uninstall_review.bats|history.bats)
+                serial_files+=("$file") ;;
+              *) other_files+=("$file") ;;
+            esac
+          done < <(find tests -maxdepth 1 -name '*.bats' | LC_ALL=C sort)
+          if [[ "$SUITE" == serial ]]; then
+            ./scripts/test.sh "${serial_files[@]}"
+          else
+            ./scripts/test.sh "${other_files[@]}"
+          fi
