@@ -38,6 +38,12 @@ with tempfile.TemporaryDirectory() as temporary:
                                          env=trial, capture_output=True, check=True, timeout=8)
                     times[kind, phase].append((time.monotonic() - start) * 1000)
                     value = json.loads(run.stdout)
-                    assert value["total_files"] == count and value["total_size"] >= file_bytes, value
+                    assert value["total_files"] == count and value["scan_status"] == "complete", value
+                    if kind == "ordinary":
+                        assert value["total_size"] == count, value
+                    else:
+                        assert value["total_size"] >= file_bytes, value
+                    if phase == "fresh-mole-cache" and i == 0:
+                        print(f"A10 entry validation files={count} kind={kind} reported_bytes={value['total_size']} file_allocated_bytes={file_bytes}", flush=True)
         for (kind, phase), measurements in times.items():
             print(f"A10 entry files={count} kind={kind} phase={phase} median_ms={statistics.median(measurements):.2f}")
