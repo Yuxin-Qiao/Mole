@@ -1,0 +1,340 @@
+diff --git a/cmd/analyze/analyze_test.go b/cmd/analyze/analyze_test.go
+index fe13141a..5fa071d4 100644
+--- a/cmd/analyze/analyze_test.go
++++ b/cmd/analyze/analyze_test.go
+@@ -3519,6 +3519,151 @@ func TestDeleteProgressPartialFailureRemovesSucceededPathsAndRefreshes(t *testin
+ 	}
+ }
+ 
++func TestDeleteFailurePartialAndAuditWarningRenderInViews(t *testing.T) {
++	// A complete post-delete rescan stores an overview size; keep it out of the
++	// caller's analyzer cache.
++	t.Setenv("HOME", t.TempDir())
++	resetOverviewSnapshotForTest()
++	t.Cleanup(resetOverviewSnapshotForTest)
++
++	const longPath = "/Users/example/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw"
++	newDirModel := func(showLarge bool, entryCount int) (model, string, string) {
++		var filesScanned, dirsScanned, bytesScanned int64
++		var currentPath atomic.Value
++		parent := t.TempDir()
++		removed := filepath.Join(parent, "removed")
++		failed := filepath.Join(parent, "failed")
++		entries := []dirEntry{{Name: "removed", Path: removed, Size: 10}, {Name: "failed", Path: failed, Size: 20}}
++		for i := len(entries); i < entryCount; i++ {
++			name := fmt.Sprintf("item-%02d", i)
++			entries = append(entries, dirEntry{Name: name, Path: filepath.Join(parent, name), Size: int64(100 + i)})
++		}
++		var total int64
++		for _, e := range entries {
++			total += e.Size
++		}
++		m := model{
++			width:              80,
++			height:             24,
++			path:               parent,
++			showLargeFiles:     showLarge,
++			entries:            slices.Clone(entries),
++			entriesAll:         slices.Clone(entries),
++			largeFiles:         []fileEntry{{Name: "removed", Path: removed, Size: 10}, {Name: "failed", Path: failed, Size: 20}},
++			largeFilesAll:      []fileEntry{{Name: "removed", Path: removed, Size: 10}, {Name: "failed", Path: failed, Size: 20}},
++			totalSize:          total,
++			deleting:           true,
++			filesScanned:       &filesScanned,
++			dirsScanned:        &dirsScanned,
++			bytesScanned:       &bytesScanned,
++			currentPath:        &currentPath,
++			cache:              map[string]historyEntry{parent: {}},
++			multiSelected:      map[string]bool{},
++			largeMultiSelected: map[string]bool{},
++		}
++		t.Cleanup(func() { m.cancelBackgroundCacheWrites(nil) })
++		return m, removed, failed
++	}
++	finishRescan := func(t *testing.T, m model, entries []dirEntry, large []fileEntry) model {
++		t.Helper()
++		var total int64
++		for _, e := range entries {
++			total += e.Size
++		}
++		updated, _ := m.Update(scanResultMsg{
++			id:     m.liveScanID,
++			path:   m.path,
++			result: scanResult{Entries: entries, LargeFiles: large, TotalSize: total, State: scanComplete},
++		})
++		got := updated.(model)
++		got.cancelBackgroundCacheWrites(nil)
++		return got
++	}
++	// What the Bubble Tea renderer can show: it clips each line at the
++	// terminal width and drops lines from the top beyond its height.
++	assertOnScreen := func(t *testing.T, m model, want ...string) {
++		t.Helper()
++		view := m.View()
++		lines := strings.Split(view, "\n")
++		if len(lines) > m.height {
++			t.Fatalf("view has %d lines for a %d-line terminal, so the header scrolls off:\n%s", len(lines), m.height, view)
++		}
++		if !strings.Contains(view, "Analyze Disk") {
++			t.Fatalf("header is not on screen:\n%s", view)
++		}
++		var visible strings.Builder
++		for _, line := range lines {
++			if w := ansi.StringWidth(line); w > m.width {
++				t.Fatalf("line is %d cells wide in a %d-cell terminal and will be clipped: %q", w, m.width, ansi.Strip(line))
++			}
++			visible.WriteString(ansi.Strip(line))
++		}
++		squash := func(s string) string { return strings.Join(strings.Fields(s), "") }
++		screen := squash(visible.String())
++		for _, text := range want {
++			if !strings.Contains(screen, squash(text)) {
++				t.Fatalf("%q is not visible at %dx%d:\n%s", text, m.width, m.height, view)
++			}
++		}
++	}
++
++	t.Run("total refusal shows the reason and keeps the selected last row visible", func(t *testing.T) {
++		m, _, _ := newDirModel(false, 40)
++		m.selected = len(m.entries) - 1
++		m.clampEntrySelection()
++		last := m.entries[m.selected].Name
++		updated, _ := m.Update(deleteProgressMsg{
++			done:  true,
++			err:   fmt.Errorf("protected path cannot be deleted: %s", longPath),
++			count: 0,
++		})
++		assertOnScreen(t, updated.(model), "Failed to move to Trash: protected path cannot be deleted: "+longPath, last)
++	})
++
++	t.Run("partial failure and log warning survive the rescan of a full list", func(t *testing.T) {
++		m, removed, _ := newDirModel(false, 40)
++		m.selected = len(m.entries) - 1
++		m.clampEntrySelection()
++		last := m.entries[m.selected].Name
++		updated, _ := m.Update(deleteProgressMsg{
++			done:         true,
++			err:          fmt.Errorf("protected path cannot be deleted: %s", longPath),
++			count:        1,
++			removedPaths: []string{removed},
++			logWarning:   "could not update operations log",
++		})
++		got := updated.(model)
++		remaining := slices.DeleteFunc(slices.Clone(got.entriesAll), func(e dirEntry) bool { return e.Path == removed })
++		got = finishRescan(t, got, remaining, nil)
++		assertOnScreen(t, got,
++			"Moved 1 items to Trash, some failed: protected path cannot be deleted: "+longPath,
++			"could not update operations log",
++			last)
++	})
++
++	t.Run("log warning shows in Top Files and clears on navigation", func(t *testing.T) {
++		m, removed, failed := newDirModel(true, 2)
++		m.history = []historyEntry{{Path: filepath.Dir(m.path), Entries: []dirEntry{{Name: "p", Path: m.path, Size: 30, IsDir: true}}}}
++		updated, _ := m.Update(deleteProgressMsg{
++			done:         true,
++			count:        1,
++			removedPaths: []string{removed},
++			logWarning:   "could not update operations log",
++		})
++		got := finishRescan(t, updated.(model),
++			[]dirEntry{{Name: "failed", Path: failed, Size: 20}},
++			[]fileEntry{{Name: "failed", Path: failed, Size: 20}})
++		assertOnScreen(t, got, "could not update operations log")
++
++		got.showLargeFiles = false
++		updated, _ = got.goBack()
++		got = updated.(model)
++		if strings.Contains(got.View(), "could not update operations log") {
++			t.Fatalf("expected the notice to clear on goBack, got:\n%s", got.View())
++		}
++	})
++}
++
+ func TestPathIsWithinHandlesFilesystemRoot(t *testing.T) {
+ 	cases := []struct {
+ 		path, root string
+diff --git a/cmd/analyze/model.go b/cmd/analyze/model.go
+index 9adffe5a..702d480e 100644
+--- a/cmd/analyze/model.go
++++ b/cmd/analyze/model.go
+@@ -251,6 +251,7 @@ type model struct {
+ 	deleteTarget         *dirEntry
+ 	deleting             bool
+ 	deleteCount          *int64
++	deleteNotice         string
+ 	cache                map[string]historyEntry
+ 	largeSelected        int
+ 	largeOffset          int
+@@ -407,7 +408,7 @@ func (m *model) moveEntrySelection(delta int) {
+ 	m.noteLiveCursorMove()
+ 	m.selected = next
+ 	if !m.inOverviewMode() {
+-		m.offset = adjustScrollOffset(m.offset, m.selected, len(m.entries), calculateViewport(m.height, false))
++		m.offset = adjustScrollOffset(m.offset, m.selected, len(m.entries), m.listViewport(false))
+ 	}
+ }
+ 
+@@ -427,7 +428,7 @@ func (m *model) clampEntrySelection() {
+ 		m.offset = 0
+ 		return
+ 	}
+-	m.offset = adjustScrollOffset(m.offset, m.selected, len(m.entries), calculateViewport(m.height, false))
++	m.offset = adjustScrollOffset(m.offset, m.selected, len(m.entries), m.listViewport(false))
+ }
+ 
+ func (m *model) clampLargeSelection() {
+@@ -442,7 +443,7 @@ func (m *model) clampLargeSelection() {
+ 	if m.largeSelected < 0 {
+ 		m.largeSelected = 0
+ 	}
+-	m.largeOffset = adjustScrollOffset(m.largeOffset, m.largeSelected, len(m.largeFiles), calculateViewport(m.height, true))
++	m.largeOffset = adjustScrollOffset(m.largeOffset, m.largeSelected, len(m.largeFiles), m.listViewport(true))
+ }
+ 
+ // selectedPathSizes returns the sizes the view showed for paths, which is
+diff --git a/cmd/analyze/update.go b/cmd/analyze/update.go
+index 4e17d741..85f77ed8 100644
+--- a/cmd/analyze/update.go
++++ b/cmd/analyze/update.go
+@@ -371,6 +371,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+ 				if msg.logWarning != "" {
+ 					m.status += " · " + msg.logWarning
+ 				}
++				if msg.err != nil || msg.logWarning != "" {
++					m.deleteNotice = m.status
++				} else {
++					m.deleteNotice = ""
++				}
++				// The notice takes list rows; keep the selection on screen.
++				m.clampEntrySelection()
++				m.clampLargeSelection()
+ 
+ 				// Selective invalidation: only views whose size the delete
+ 				// changed need a refresh.
+@@ -418,6 +426,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+ 			if msg.logWarning != "" {
+ 				m.status += " · " + msg.logWarning
+ 			}
++			if msg.err != nil || msg.logWarning != "" {
++				m.deleteNotice = m.status
++			} else {
++				m.deleteNotice = ""
++			}
++			// The notice takes list rows; keep the selection on screen.
++			m.clampEntrySelection()
++			m.clampLargeSelection()
+ 		}
+ 		return m, nil
+ 	case scanResultMsg:
+@@ -679,6 +695,7 @@ func (m model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+ 			}
+ 
+ 			m.deleteTarget = nil
++			m.deleteNotice = ""
+ 			if len(pathsToDelete) == 0 {
+ 				m.deleting = false
+ 				m.status = "Nothing to move to Trash"
+@@ -770,7 +787,7 @@ func (m model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+ 		if msg.Type == tea.KeyPgUp {
+ 			direction = -1
+ 		}
+-		rows := max(calculateViewport(m.height, m.showLargeFiles)/2, 1)
++		rows := max(m.listViewport(m.showLargeFiles)/2, 1)
+ 		if m.showLargeFiles {
+ 			m.largeSelected += direction * rows
+ 			m.clampLargeSelection()
+@@ -799,6 +816,7 @@ func (m model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+ 		m.cancelLiveScan()
+ 		m.multiSelected = make(map[string]bool)
+ 		m.largeMultiSelected = make(map[string]bool)
++		m.deleteNotice = ""
+ 
+ 		if m.inOverviewMode() {
+ 			m.cancelOverviewScans(nil)
+@@ -1265,6 +1283,7 @@ func (m model) goBack() (tea.Model, tea.Cmd) {
+ 	m.scanTransient = last.NeedsRefresh
+ 	m.totalFiles = last.TotalFiles
+ 	m.viewNeedsRefresh = last.NeedsRefresh
++	m.deleteNotice = ""
+ 	m.clampEntrySelection()
+ 	m.clampLargeSelection()
+ 	if len(m.entries) == 0 {
+@@ -1320,6 +1339,7 @@ func (m *model) switchToOverviewMode() tea.Cmd {
+ 	m.path = "/"
+ 	m.scanning = false
+ 	m.showLargeFiles = false
++	m.deleteNotice = ""
+ 	m.entriesAll = nil
+ 	m.resetEntryFilter()
+ 	m.resetLargeFilter()
+@@ -1389,6 +1409,7 @@ func (m model) enterSelectedDir() (tea.Model, tea.Cmd) {
+ 		}
+ 
+ 		m.resetLargeFilter()
++		m.deleteNotice = ""
+ 		if cached, ok := m.cache[m.path]; ok {
+ 			m.entriesAll = slices.Clone(cached.Entries)
+ 			m.entries = m.entriesAll
+diff --git a/cmd/analyze/view.go b/cmd/analyze/view.go
+index 27989859..af2196cb 100644
+--- a/cmd/analyze/view.go
++++ b/cmd/analyze/view.go
+@@ -184,7 +184,7 @@ func (m model) View() string {
+ 				fmt.Fprintln(&b, "  No large files found")
+ 			}
+ 		} else {
+-			viewport := calculateViewport(m.height, true)
++			viewport := m.listViewport(true)
+ 			start := max(m.largeOffset, 0)
+ 			end := min(start+viewport, len(m.largeFiles))
+ 			maxLargeSize := maxLargeFileSize(m.largeFiles)
+@@ -322,7 +322,7 @@ func (m model) View() string {
+ 			} else {
+ 				maxSize := maxDirEntrySize(m.entries)
+ 
+-				viewport := calculateViewport(m.height, false)
++				viewport := m.listViewport(false)
+ 				indexWidth := max(2, len(strconv.Itoa(len(m.entries))))
+ 				barW := calculateBarWidth(m.width)
+ 				nameWidth := max(1, calculateNameWidth(m.width)-(indexWidth-2))
+@@ -472,10 +472,39 @@ func (m model) View() string {
+ 			fmt.Fprintf(&b, "%sApp bundle: only the bundle moves to Trash. Use %s to also remove its support files.%s\n",
+ 				colorYellow, uninstallCommandForApp(m.deleteTarget.Name), colorReset)
+ 		}
++	} else if lines := m.deleteNoticeLines(); len(lines) > 0 {
++		fmt.Fprintln(&b)
++		for _, line := range lines {
++			fmt.Fprintf(&b, "%s%s%s\n", colorYellow, line, colorReset)
++		}
+ 	}
+ 	return b.String()
+ }
+ 
++// deleteNoticeLines wraps the Trash result notice to the terminal width. The
++// renderer clips each line at the right edge, so one long line hid the refusal
++// reason or log warning that follows a long path.
++func (m model) deleteNoticeLines() []string {
++	if m.deleteNotice == "" || m.inOverviewMode() || (m.deleteConfirm && m.deleteTarget != nil) {
++		return nil
++	}
++	notice := m.deleteNotice
++	if m.width > 0 {
++		notice = ansi.Wrap(notice, m.width, "/")
++	}
++	return strings.Split(notice, "\n")
++}
++
++// listViewport is calculateViewport less the rows the delete notice takes, so
++// the notice does not push the header off the top of the screen.
++func (m model) listViewport(isLargeFiles bool) int {
++	height := m.height
++	if lines := len(m.deleteNoticeLines()); lines > 0 && height > 0 {
++		height = max(height-lines-1, 1)
++	}
++	return calculateViewport(height, isLargeFiles)
++}
++
+ func (m model) writeOverviewStatus(b *strings.Builder) {
+ 	const prompt = "Select a location to explore:"
+ 	status := m.status
