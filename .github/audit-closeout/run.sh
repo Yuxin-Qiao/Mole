@@ -28,11 +28,10 @@ FD
   export MOLE_TEST_MODE=1 MOLE_DRY_RUN=1 LC_ALL=C
   for round in 1 2 3; do
     : > "$AUDIT_FD_TRACE"
-    HOME=$(mktemp -d "$RUNNER_TEMP/installer.XXXXXX") DRY_RUN=true bash "$fixtures/installer.sh" find
-    test ! -s "$AUDIT_FD_TRACE"
     for backend in find fd; do
       HOME=$(mktemp -d "$RUNNER_TEMP/installer.XXXXXX") DRY_RUN=true bash "$fixtures/installer.sh" "$backend" > "$backend.log"
       cat "$backend.log"
+      if [[ "$backend" == find ]]; then test ! -s "$AUDIT_FD_TRACE"; fi
     done
     diff -u find.log fd.log
     test "$(wc -l < "$AUDIT_FD_TRACE" | tr -d '[:space:]')" -eq 2
@@ -46,7 +45,12 @@ FD
     cat "purge-$use_find.log"
     if [[ "$use_find" == 0 ]]; then test -s "$AUDIT_FD_TRACE"; fi
   done
-  diff -u purge-1.log purge-0.log
+  # fd marks directory records with a single slash; compare the production filter's output.
+  for use_find in 1 0; do
+    sed -n '/^actual scanner output:$/,/^synthetic double trailing slash parent:$/p' "purge-$use_find.log" > "purge-$use_find.final"
+  done
+  diff -u purge-1.final purge-0.final
+  echo "C03 final candidate sets identical with both native backends"
   exit
 fi
 status=0
@@ -83,4 +87,5 @@ else
 fi
 echo "END N02"
 audit A10 go test ./cmd/analyze -run '^TestAuditFoldWalkCost$' -count=1 -v
+audit A10-entry python3 "$fixtures/fold_entry.py" "$checkout"
 exit "$status"
