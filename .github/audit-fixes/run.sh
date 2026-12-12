@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 test "$(uname -m)" = "$EXPECTED_ARCH"
+unset XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
 uname -sm
 go version
 fixtures="$PWD/.github/audit-fixes"
