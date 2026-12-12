@@ -1,0 +1,13 @@
+diff --git a/cmd/status/usage_test.go b/cmd/status/usage_test.go
+index 8777f093..b72c931b 100644
+--- a/cmd/status/usage_test.go
++++ b/cmd/status/usage_test.go
+@@ -90,6 +90,8 @@ func TestParseArgsRejectsBadInvocations(t *testing.T) {
+ 		{"unknown flag", []string{"--bogus"}, "not defined"},
+ 		{"negative threshold", []string{"--proc-cpu-threshold=-1"}, "--proc-cpu-threshold"},
+ 		{"zero window", []string{"--proc-cpu-window=0s"}, "--proc-cpu-window"},
++		{"stray word", []string{"json"}, "unexpected argument: json"},
++		{"flag after a stray word", []string{"x", "--bogus"}, "unexpected argument: x"},
+ 	}
+ 
+ 	for _, tc := range cases {

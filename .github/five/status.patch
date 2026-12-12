@@ -1,0 +1,28 @@
+diff --git a/cmd/status/main.go b/cmd/status/main.go
+index 603f9461..7f8a30d4 100644
+--- a/cmd/status/main.go
++++ b/cmd/status/main.go
+@@ -357,6 +357,10 @@ func parseArgs(args []string, stdout, stderr io.Writer) (int, bool) {
+ 	flag.CommandLine.Usage = func() {}
+ 
+ 	err := flag.CommandLine.Parse(args)
++	// Parse stops at the first non-flag, so anything left over was never read.
++	if err == nil && flag.CommandLine.NArg() > 0 {
++		err = fmt.Errorf("unexpected argument: %s", flag.CommandLine.Arg(0))
++	}
+ 	switch {
+ 	case errors.Is(err, flag.ErrHelp):
+ 		_, _ = fmt.Fprint(stdout, usageText)
+diff --git a/cmd/status/usage_test.go b/cmd/status/usage_test.go
+index 8777f093..b72c931b 100644
+--- a/cmd/status/usage_test.go
++++ b/cmd/status/usage_test.go
+@@ -90,6 +90,8 @@ func TestParseArgsRejectsBadInvocations(t *testing.T) {
+ 		{"unknown flag", []string{"--bogus"}, "not defined"},
+ 		{"negative threshold", []string{"--proc-cpu-threshold=-1"}, "--proc-cpu-threshold"},
+ 		{"zero window", []string{"--proc-cpu-window=0s"}, "--proc-cpu-window"},
++		{"stray word", []string{"json"}, "unexpected argument: json"},
++		{"flag after a stray word", []string{"x", "--bogus"}, "unexpected argument: x"},
+ 	}
+ 
+ 	for _, tc := range cases {
