@@ -1,0 +1,52 @@
+name: Verify Analyze candidates
+on:
+  push:
+    branches: [codex/verify-linux-analyze-dec12]
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Regression checks before and after
+        env:
+          BASE: c1c38bfddf1d5f718e8cbe40e03064a37888ee0e
+          MOLE_TEST_NO_AUTH: "1"
+        run: |
+          set -euo pipefail
+          uname -sm
+          go version
+          real_base="$RUNNER_TEMP/base"
+          git worktree add --detach "$real_base" "$BASE"
+          git diff "$BASE" HEAD -- '*_test.go' | git -C "$real_base" apply
+          pattern='^Test(FailedDirectoryScanDropsStaleRows|OldDownloadsOverviewCountsAllocatedBytesOfSparseFiles|FoldedDirectoryFileCountKeepsDUSize)$'
+          if (cd "$real_base" && go test ./cmd/analyze -run "$pattern" -count=1 -v) > "$RUNNER_TEMP/red.log" 2>&1; then
+            cat "$RUNNER_TEMP/red.log"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/red.log"
+          for name in FailedDirectoryScanDropsStaleRows OldDownloadsOverviewCountsAllocatedBytesOfSparseFiles FoldedDirectoryFileCountKeepsDUSize; do
+            grep -q "^--- FAIL: Test$name " "$RUNNER_TEMP/red.log"
+          done
+          go test ./cmd/analyze -run "$pattern" -count=1 -v | tee "$RUNNER_TEMP/green.log"
+          for name in FailedDirectoryScanDropsStaleRows OldDownloadsOverviewCountsAllocatedBytesOfSparseFiles FoldedDirectoryFileCountKeepsDUSize; do
+            grep -q "^--- PASS: Test$name " "$RUNNER_TEMP/green.log"
+          done
+          ! grep -q '^ *--- SKIP:' "$RUNNER_TEMP/green.log" || exit 1
+          go test ./cmd/... ./internal/...
+          go vet ./cmd/... ./internal/...
+      - name: Folded scan latency and allocated size
+        run: |
+          set -euo pipefail
+          (cd "$RUNNER_TEMP/base" && go build -o "$RUNNER_TEMP/old-analyze" ./cmd/analyze)
+          go build -o "$RUNNER_TEMP/new-analyze" ./cmd/analyze
+          python3 .github/verify-analyze-candidates.py "$RUNNER_TEMP/old-analyze" "$RUNNER_TEMP/new-analyze"
