@@ -76,8 +76,13 @@ exec "$AUDIT_REAL_AWK" "$@"
         single = history(limit)
         assert split.returncode == single.returncode == 0 and split.stdout == single.stdout
         value = json.loads(split.stdout)
-        assert len(value["operations"]) == count and len(value["sessions"]) == min(limit, 3), value
-        assert value["operations"][0]["path"] == "/b2"
+        assert len(value["operations"]) == count and len(value["sessions"]) == min(limit, 4), value
+        assert [item["path"] for item in value["operations"]] == [
+            "/b2", "/legacy2", "/a2", "/legacy1", "/b1", "/a1"
+        ][:limit]
+        assert [(item["run_id"], item["operation_count"]) for item in value["sessions"]] == [
+            ("", 1), ("", 1), ("B", 2), ("A", 2)
+        ][:limit]
         print("H04", limit, "sessions", len(value["sessions"]), "operations", count)
     log.write_bytes(good)
     recorder = """

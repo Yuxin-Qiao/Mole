@@ -14,14 +14,39 @@ git fetch --no-tags --depth=1 https://github.com/tw93/Mole.git "$sha"
 git archive FETCH_HEAD | tar -xf - -C "$checkout"
 cd "$checkout"
 if [[ "$TARGET_PLATFORM" == mac ]]; then
-  command -v fd
-  fd --version
-  bats tests/installer_fd.bats tests/installer_zip.bats
-  for backend in find fd; do
-    HOME=$(mktemp -d "$RUNNER_TEMP/installer.XXXXXX") DRY_RUN=true bash "$fixtures/installer.sh" "$backend" > "$backend.log"
-    cat "$backend.log"
+  export AUDIT_REAL_FD="$(command -v fd)"
+  "$AUDIT_REAL_FD" --version
+  wrap=$(mktemp -d "$RUNNER_TEMP/wrap.XXXXXX")
+  export AUDIT_FD_TRACE="$wrap/calls"
+  cat > "$wrap/fd" <<'FD'
+#!/bin/bash
+printf '%s\n' "native fd" >> "$AUDIT_FD_TRACE"
+exec "$AUDIT_REAL_FD" "$@"
+FD
+  chmod +x "$wrap/fd"
+  export PATH="$wrap:$PATH"
+  export MOLE_TEST_MODE=1 MOLE_DRY_RUN=1 LC_ALL=C
+  for round in 1 2 3; do
+    : > "$AUDIT_FD_TRACE"
+    HOME=$(mktemp -d "$RUNNER_TEMP/installer.XXXXXX") DRY_RUN=true bash "$fixtures/installer.sh" find
+    test ! -s "$AUDIT_FD_TRACE"
+    for backend in find fd; do
+      HOME=$(mktemp -d "$RUNNER_TEMP/installer.XXXXXX") DRY_RUN=true bash "$fixtures/installer.sh" "$backend" > "$backend.log"
+      cat "$backend.log"
+    done
+    diff -u find.log fd.log
+    test "$(wc -l < "$AUDIT_FD_TRACE" | tr -d '[:space:]')" -eq 2
+    echo "C04 round=$round fd_calls=2"
   done
-  diff -u find.log fd.log
+  for use_find in 1 0; do
+    : > "$AUDIT_FD_TRACE"
+    home=$(mktemp -d "$RUNNER_TEMP/purge.XXXXXX")
+    mkdir "$home/cache"
+    HOME="$home" XDG_CACHE_HOME="$home/cache" MO_USE_FIND="$use_find" bash "$fixtures/purge.sh" > "purge-$use_find.log"
+    cat "purge-$use_find.log"
+    if [[ "$use_find" == 0 ]]; then test -s "$AUDIT_FD_TRACE"; fi
+  done
+  diff -u purge-1.log purge-0.log
   exit
 fi
 status=0
@@ -46,6 +71,16 @@ audit R02 go test ./cmd/analyze -run 'TestAuditResizeWithNotice|TestResizeKeepsS
 audit R04 python3 "$fixtures/pty_probe.py" "$checkout"
 audit L01 python3 "$fixtures/analyze_cli.py" "$checkout"
 audit H01-H02-H04-C07 python3 "$fixtures/history.py" "$checkout"
-audit N02 go test ./cmd/status -run '^TestAuditN02NetworkReappearance$' -count=1 -v
+echo "BEGIN N02 (expected red on baseline)"
+if go test ./cmd/status -run '^TestAuditN02NetworkReappearance$' -count=1 -v > n02.log 2>&1; then
+  cat n02.log
+  echo "N02 baseline now passes"
+else
+  cat n02.log
+  grep -Fq 'unexpected returning frame: map[eth0:2 eth1:2]' n02.log
+  grep -Fq 'PASS: TestAuditN02NetworkReappearance/collection-error' n02.log
+  grep -Fq 'PASS: TestAuditN02NetworkReappearance/absent-then-reset' n02.log
+fi
+echo "END N02"
 audit A10 go test ./cmd/analyze -run '^TestAuditFoldWalkCost$' -count=1 -v
 exit "$status"

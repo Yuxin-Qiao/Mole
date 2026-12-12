@@ -1,4 +1,6 @@
 set -euo pipefail
+backend="$1"
+set --
 source bin/installer.sh
 root="$HOME/Downloads"
 mkdir -p "$root/sub"
@@ -21,7 +23,6 @@ scan_all_installers() {
     scan_installers_in_path "$root" "$1" &&
     scan_installers_in_path "$root/sub" "$1"
 }
-backend="$1"
 if [[ "$backend" == find ]]; then
     command() {
         [[ "${1:-}:${2:-}" != -v:fd ]] || return 1
