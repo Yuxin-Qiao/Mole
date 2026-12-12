@@ -1151,15 +1151,16 @@ func TestStoreOverviewSizeSkipsWriteWhenValueUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatalf("getOverviewSizeStorePath: %v", err)
 	}
-	if err := os.Remove(storePath); err != nil {
-		t.Fatalf("remove store: %v", err)
+	before, err := os.Stat(storePath)
+	if err != nil {
+		t.Fatal(err)
 	}
-
 	if err := storeOverviewSize(target, 4096); err != nil {
 		t.Fatalf("storeOverviewSize(repeat): %v", err)
 	}
-	if _, err := os.Stat(storePath); !os.IsNotExist(err) {
-		t.Fatalf("expected repeat save of an unchanged size to skip the write, stat err: %v", err)
+	after, err := os.Stat(storePath)
+	if err != nil || !os.SameFile(before, after) {
+		t.Fatalf("unchanged save replaced the stored snapshot, stat err: %v", err)
 	}
 
 	if err := storeOverviewSize(target, 8192); err != nil {
@@ -1268,17 +1269,29 @@ func TestInvalidateCacheTreeDropsChildSnapshotsInOneSave(t *testing.T) {
 		}
 	}
 
+	unrelated := filepath.Join(home, "unrelated")
+	if err := storeOverviewSize(unrelated, 2048); err != nil {
+		t.Fatal(err)
+	}
 	storePath, err := getOverviewSizeStorePath()
 	if err != nil {
 		t.Fatalf("getOverviewSizeStorePath: %v", err)
 	}
-	if err := os.Remove(storePath); err != nil {
-		t.Fatalf("remove store: %v", err)
+	before, err := os.Stat(storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalidateCacheTree(parent)
+	after, err := os.Stat(storePath)
+	if err != nil || os.SameFile(before, after) {
+		t.Fatalf("the invalidation did not replace the store: %v", err)
+	}
+	invalidateCacheTree(parent)
+	repeated, err := os.Stat(storePath)
+	if err != nil || !os.SameFile(after, repeated) {
+		t.Fatalf("repeating the invalidation rewrote the store: %v", err)
 	}
 
-	invalidateCacheTree(parent)
-
-	// Exactly one save recreated the file, and it holds none of the tree.
 	data, err := os.ReadFile(storePath)
 	if err != nil {
 		t.Fatalf("expected the invalidation to persist once: %v", err)
@@ -1286,6 +1299,9 @@ func TestInvalidateCacheTreeDropsChildSnapshotsInOneSave(t *testing.T) {
 	var persisted map[string]overviewSizeSnapshot
 	if err := json.Unmarshal(data, &persisted); err != nil {
 		t.Fatalf("unmarshal store: %v", err)
+	}
+	if persisted[unrelated].Size != 2048 {
+		t.Fatalf("unrelated snapshot was dropped: %+v", persisted)
 	}
 	for _, dir := range []string{parent, childA, childB} {
 		if _, ok := persisted[dir]; ok {

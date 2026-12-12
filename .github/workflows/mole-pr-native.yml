@@ -42,6 +42,7 @@ jobs:
       - name: Recheck Analyze launch and process cache
         if: success()
         run: |
+          unset XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           go test -count=3 -run 'TestOverviewSnapshotAcrossProcesses|TestOverviewWriteRefusesBusyLockWithoutChangingSnapshot|TestHomeBrowseUsesFullScanDespiteOverviewSnapshot' -v ./cmd/analyze
           go test -count=3 -run '^TestNetworkRatesUseEachInterfacesLastSample$' -v ./cmd/status
           scratch="$(mktemp -d)"
