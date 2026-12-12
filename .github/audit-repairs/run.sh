@@ -24,7 +24,8 @@ expect_red() {
   echo "EXPECTED BASELINE FAILURE $name"
 }
 for patch in "$fixtures/$TARGET_PLATFORM"-*.patch; do
-  (cd "$baseline" && git apply --include='*_test.go' --include='tests/history.bats' "$patch")
+  (cd "$baseline" && git apply --include='*/usage_test.go' --include='*/network_sample_test.go' \
+    --include='*/overview_cache_process_test.go' --include='tests/history.bats' "$patch")
   (cd "$candidate" && git apply "$patch")
 done
 if [[ "$TARGET_PLATFORM" == linux ]]; then
