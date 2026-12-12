@@ -1,0 +1,245 @@
+diff --git a/cmd/status/metrics.go b/cmd/status/metrics.go
+index a7504a12..98faf1d8 100644
+--- a/cmd/status/metrics.go
++++ b/cmd/status/metrics.go
+@@ -12,7 +12,6 @@ import (
+ 
+ 	"github.com/shirou/gopsutil/v4/disk"
+ 	"github.com/shirou/gopsutil/v4/host"
+-	"github.com/shirou/gopsutil/v4/net"
+ )
+ 
+ // RingBuffer is a fixed-size circular buffer for float64 values.
+@@ -246,7 +245,7 @@ type Collector struct {
+ 	lastBT   []BluetoothDevice
+ 
+ 	// Fast metrics (1s).
+-	prevNet             map[string]net.IOCountersStat
++	prevNet             map[string]networkSample
+ 	lastNetAt           time.Time
+ 	rxHistoryBuf        *RingBuffer
+ 	txHistoryBuf        *RingBuffer
+@@ -321,7 +320,7 @@ type processEnrichment struct {
+ 
+ func NewCollector(options ProcessWatchOptions) *Collector {
+ 	c := &Collector{
+-		prevNet:        make(map[string]net.IOCountersStat),
++		prevNet:        make(map[string]networkSample),
+ 		rxHistoryBuf:   NewRingBuffer(NetworkHistorySize),
+ 		txHistoryBuf:   NewRingBuffer(NetworkHistorySize),
+ 		cachedNetIPs:   make(map[string]string),
+diff --git a/cmd/status/metrics_network.go b/cmd/status/metrics_network.go
+index 247c7c96..eb20e5bb 100644
+--- a/cmd/status/metrics_network.go
++++ b/cmd/status/metrics_network.go
+@@ -14,11 +14,17 @@ import (
+ 	"github.com/shirou/gopsutil/v4/net"
+ )
+ 
++type networkSample struct {
++	net.IOCountersStat
++	at time.Time
++}
++
+ var ioCountersFunc = net.IOCounters
+ 
+ const (
+ 	minNetworkSampleInterval = 100 * time.Millisecond
+ 	networkIPCacheTTL        = 10 * time.Second
++	networkSampleTTL         = time.Minute
+ )
+ 
+ var noiseInterfacePrefixes = [...]string{"lo", "awdl", "utun", "llw", "bridge", "gif", "stf", "xhc", "anpi", "ap"}
+@@ -39,7 +45,7 @@ func (c *Collector) primeNetworkCounters(now time.Time) {
+ 	}
+ 	c.lastNetAt = now
+ 	for _, s := range stats {
+-		c.prevNet[s.Name] = s
++		c.prevNet[s.Name] = networkSample{IOCountersStat: s, at: now}
+ 	}
+ }
+ 
+@@ -51,7 +57,7 @@ func (c *Collector) collectNetworkFull(now time.Time) []NetworkStatus {
+ 
+ func (c *Collector) collectNetwork(now time.Time) []NetworkStatus {
+ 	if c.prevNet == nil {
+-		c.prevNet = make(map[string]net.IOCountersStat)
++		c.prevNet = make(map[string]networkSample)
+ 	}
+ 	if c.rxHistoryBuf == nil {
+ 		c.rxHistoryBuf = NewRingBuffer(NetworkHistorySize)
+@@ -76,24 +82,20 @@ func (c *Collector) collectNetwork(now time.Time) []NetworkStatus {
+ 	if c.lastNetAt.IsZero() {
+ 		c.lastNetAt = now
+ 		for _, s := range stats {
+-			c.prevNet[s.Name] = s
++			c.prevNet[s.Name] = networkSample{IOCountersStat: s, at: now}
+ 		}
+ 	}
+ 
+-	elapsed := now.Sub(c.lastNetAt).Seconds()
+-	if elapsed < minNetworkSampleInterval.Seconds() {
+-		elapsed = minNetworkSampleInterval.Seconds()
+-	}
+-
+ 	var result []NetworkStatus
+ 	for _, cur := range stats {
+ 		if (isNoiseInterface(cur.Name) || isTunnelInterface(cur.Name)) && cur.Name != defaultInterface {
+ 			continue
+ 		}
+ 		prev, ok := c.prevNet[cur.Name]
+-		if !ok {
++		if !ok || now.Sub(prev.at) > networkSampleTTL {
+ 			continue
+ 		}
++		elapsed := max(now.Sub(prev.at), minNetworkSampleInterval).Seconds()
+ 		rx := float64(counterDelta(cur.BytesRecv, prev.BytesRecv)) / 1024.0 / 1024.0 / elapsed
+ 		tx := float64(counterDelta(cur.BytesSent, prev.BytesSent)) / 1024.0 / 1024.0 / elapsed
+ 		result = append(result, NetworkStatus{
+@@ -106,9 +108,16 @@ func (c *Collector) collectNetwork(now time.Time) []NetworkStatus {
+ 		})
+ 	}
+ 
++	// A successful poll may omit one interface. Keep its counter and time
++	// together across short gaps, without retaining departed interfaces forever.
+ 	c.lastNetAt = now
++	for name, previous := range c.prevNet {
++		if now.Sub(previous.at) > networkSampleTTL {
++			delete(c.prevNet, name)
++		}
++	}
+ 	for _, s := range stats {
+-		c.prevNet[s.Name] = s
++		c.prevNet[s.Name] = networkSample{IOCountersStat: s, at: now}
+ 	}
+ 
+ 	sort.Slice(result, func(i, j int) bool {
+diff --git a/cmd/status/metrics_network_test.go b/cmd/status/metrics_network_test.go
+index 06b5e723..7521954b 100644
+--- a/cmd/status/metrics_network_test.go
++++ b/cmd/status/metrics_network_test.go
+@@ -169,8 +169,8 @@ func TestCollectNetworkClampsCounterReset(t *testing.T) {
+ 
+ 	base := time.Now()
+ 	c := &Collector{
+-		prevNet: map[string]gopsutilnet.IOCountersStat{
+-			"en0": {Name: "en0", BytesRecv: 1024 * 1024, BytesSent: 1024 * 1024},
++		prevNet: map[string]networkSample{
++			"en0": {IOCountersStat: gopsutilnet.IOCountersStat{Name: "en0", BytesRecv: 1024 * 1024, BytesSent: 1024 * 1024}, at: base},
+ 		},
+ 		lastNetAt:    base,
+ 		rxHistoryBuf: NewRingBuffer(NetworkHistorySize),
+@@ -256,7 +256,7 @@ func TestCollectNetworkDefaultTunnel(t *testing.T) {
+ 	ioCountersFunc = func(bool) ([]gopsutilnet.IOCountersStat, error) {
+ 		return append([]gopsutilnet.IOCountersStat(nil), counters...), nil
+ 	}
+-	c := &Collector{prevNet: make(map[string]gopsutilnet.IOCountersStat), cachedNetIPs: map[string]string{"en0": "192.0.2.1"}, lastNetIPAt: now}
++	c := &Collector{prevNet: make(map[string]networkSample), cachedNetIPs: map[string]string{"en0": "192.0.2.1"}, lastNetIPAt: now}
+ 	c.primeNetworkCounters(now)
+ 	for _, step := range []struct {
+ 		route  string
+@@ -327,7 +327,7 @@ func TestCollectNetworkKeepsIdleDefaultInterface(t *testing.T) {
+ 		return append([]gopsutilnet.IOCountersStat(nil), counters...), nil
+ 	}
+ 	now := time.Now()
+-	c := &Collector{prevNet: make(map[string]gopsutilnet.IOCountersStat), defaultNetInterface: "en0", cachedNetIPs: map[string]string{}, lastNetIPAt: now}
++	c := &Collector{prevNet: make(map[string]networkSample), defaultNetInterface: "en0", cachedNetIPs: map[string]string{}, lastNetIPAt: now}
+ 	c.primeNetworkCounters(now)
+ 	names3 := func(got []NetworkStatus) string {
+ 		var out []string
+@@ -387,7 +387,7 @@ func TestCollectNetworkMarksRoutedInterface(t *testing.T) {
+ 	}
+ 	now := time.Now()
+ 	c := &Collector{
+-		prevNet:             make(map[string]gopsutilnet.IOCountersStat),
++		prevNet:             make(map[string]networkSample),
+ 		defaultNetInterface: "en7",
+ 		cachedNetIPs:        map[string]string{"en0": "192.0.2.10", "en7": "198.51.100.7"},
+ 		lastNetIPAt:         now,
+diff --git a/cmd/status/network_sample_test.go b/cmd/status/network_sample_test.go
+new file mode 100644
+index 00000000..12e585f9
+--- /dev/null
++++ b/cmd/status/network_sample_test.go
+@@ -0,0 +1,81 @@
++package main
++
++import (
++	"errors"
++	"testing"
++	"time"
++
++	"github.com/shirou/gopsutil/v4/net"
++)
++
++func TestNetworkRatesUseEachInterfacesLastSample(t *testing.T) {
++	const mib = 1 << 20
++	interfaceStats := func(name string, rx, tx uint64) net.IOCountersStat {
++		return net.IOCountersStat{Name: name, BytesRecv: rx * mib, BytesSent: tx * mib}
++	}
++	primary := "en0"
++	peer := "en1"
++	for _, tc := range []struct {
++		name  string
++		omit  bool
++		fail  bool
++		reset bool
++	}{
++		{name: "present throughout"},
++		{name: "missing from a successful sample", omit: true},
++		{name: "failed collection", fail: true},
++		{name: "reset while missing", omit: true, reset: true},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			base := time.Now()
++			c := Collector{cachedNetIPs: map[string]string{}, lastNetIPAt: base}
++			old := ioCountersFunc
++			t.Cleanup(func() { ioCountersFunc = old })
++			var stats []net.IOCountersStat
++			var err error
++			ioCountersFunc = func(bool) ([]net.IOCountersStat, error) { return stats, err }
++			stats = []net.IOCountersStat{interfaceStats(primary, 10, 20), interfaceStats(peer, 100, 100)}
++			initial := c.collectNetwork(base)
++			if len(initial) != 2 || initial[0].RxRateMBs != 0 || initial[1].RxRateMBs != 0 {
++				t.Fatalf("initial sample should establish a baseline: %+v", initial)
++			}
++			stats = []net.IOCountersStat{interfaceStats(peer, 102, 103)}
++			if !tc.omit {
++				stats = append(stats, interfaceStats(primary, 11, 24))
++			}
++			if tc.fail {
++				err = errors.New("synthetic collection error")
++			}
++			middle := c.collectNetwork(base.Add(time.Second))
++			if tc.fail && len(middle) != 0 {
++				t.Fatalf("failed collection should have no rows: %+v", middle)
++			}
++			err = nil
++			rx, tx := uint64(12), uint64(28)
++			wantRx, wantTx := 1.0, 4.0
++			if tc.reset {
++				rx, tx, wantRx, wantTx = 0, 0, 0, 0
++			}
++			stats = []net.IOCountersStat{interfaceStats(primary, rx, tx), interfaceStats(peer, 104, 106)}
++			stats = append(stats, interfaceStats("en2", 8192, 4096))
++			rates := make(map[string]NetworkStatus)
++			for _, row := range c.collectNetwork(base.Add(2 * time.Second)) {
++				rates[row.Name] = row
++			}
++			if len(rates) != 2 {
++				t.Fatalf("new interface should establish a baseline without publishing cumulative counters: %+v", rates)
++			}
++			if got := rates[peer]; got.RxRateMBs != 2 || got.TxRateMBs != 3 {
++				t.Errorf("peer rates = (%g, %g), want (2, 3)", got.RxRateMBs, got.TxRateMBs)
++			}
++			if got := rates[primary]; got.RxRateMBs != wantRx || got.TxRateMBs != wantTx {
++				t.Errorf("returning interface rates = (%g, %g), want (%g, %g)", got.RxRateMBs, got.TxRateMBs, wantRx, wantTx)
++			}
++			stats = []net.IOCountersStat{interfaceStats("en2", 8193, 4098)}
++			next := c.collectNetwork(base.Add(3 * time.Second))
++			if len(next) != 1 || next[0].Name != "en2" || next[0].RxRateMBs != 1 || next[0].TxRateMBs != 2 {
++				t.Fatalf("new interface's second sample = %+v", next)
++			}
++		})
++	}
++}

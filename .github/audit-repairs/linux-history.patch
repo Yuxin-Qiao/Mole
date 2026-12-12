@@ -1,0 +1,189 @@
+diff --git a/bin/history.sh b/bin/history.sh
+index 7063a762..1a2e86d7 100755
+--- a/bin/history.sh
++++ b/bin/history.sh
+@@ -100,25 +100,83 @@ history_parse() {
+     }' "$@"
+ }
+ 
+-json_string() {
+-    local s="$1"
+-    s="${s//\\/\\\\}"
+-    s="${s//\"/\\\"}"
+-    s="${s//$'\t'/\\t}"
+-    s="${s//$'\n'/\\n}"
+-    s="${s//$'\r'/\\r}"
+-    if [[ "$s" == *[[:cntrl:]]* ]]; then
+-        local out="" c i LC_ALL=C
+-        for ((i = 0; i < ${#s}; i++)); do
+-            c="${s:i:1}"
+-            case "$c" in
+-                [[:cntrl:]]) out+=$(printf '\\u%04x' "'$c") ;;
+-                *) out+="$c" ;;
+-            esac
+-        done
+-        s="$out"
++history_json_escape() {
++    local value="${1:-}"
++    local LC_ALL=C
++
++    if [[ "$value" != *[![:print:]]* && "$value" != *[\"\\]* ]]; then
++        printf '%s' "$value"
++        return
+     fi
+-    printf '"%s"' "$s"
++
++    local char code idx width offset byte second_min second_max
++
++    idx=0
++    while [[ "$idx" -lt "${#value}" ]]; do
++        char="${value:$idx:1}"
++        case "$char" in
++            "\\") printf '%s' "\\\\" ;;
++            "\"") printf '%s' "\\\"" ;;
++            $'\b') printf '%s' "\\b" ;;
++            $'\f') printf '%s' "\\f" ;;
++            $'\n') printf '%s' "\\n" ;;
++            $'\r') printf '%s' "\\r" ;;
++            $'\t') printf '%s' "\\t" ;;
++            *)
++                printf -v code '%d' "'$char"
++                if [[ "$code" -lt 0 ]]; then
++                    code=$((code + 256))
++                fi
++                if [[ "$code" -lt 32 || "$code" -eq 127 ]]; then
++                    printf '\\u%04x' "$code"
++                elif [[ "$code" -lt 128 ]]; then
++                    printf '%s' "$char"
++                else
++                    # Bash holds filename bytes, but JSON strings require UTF-8.
++                    # Keep canonical scalar sequences; replace each invalid byte.
++                    width=0
++                    second_min=128
++                    second_max=191
++                    if [[ "$code" -ge 194 && "$code" -le 223 ]]; then
++                        width=2
++                    elif [[ "$code" -ge 224 && "$code" -le 239 ]]; then
++                        width=3
++                        [[ "$code" -ne 224 ]] || second_min=160
++                        [[ "$code" -ne 237 ]] || second_max=159
++                    elif [[ "$code" -ge 240 && "$code" -le 244 ]]; then
++                        width=4
++                        [[ "$code" -ne 240 ]] || second_min=144
++                        [[ "$code" -ne 244 ]] || second_max=143
++                    fi
++                    if [[ $((idx + width)) -gt "${#value}" ]]; then
++                        width=0
++                    fi
++                    for ((offset = 1; offset < width; offset++)); do
++                        printf -v byte '%d' "'${value:$((idx + offset)):1}"
++                        byte=$((byte & 255))
++                        if [[ "$byte" -lt 128 || "$byte" -gt 191 ]] ||
++                            { [[ "$offset" -eq 1 ]] && [[ "$byte" -lt "$second_min" || "$byte" -gt "$second_max" ]]; }; then
++                            width=0
++                            break
++                        fi
++                    done
++                    if [[ "$width" -gt 0 ]]; then
++                        printf '%s' "${value:$idx:$width}"
++                        idx=$((idx + width))
++                        continue
++                    fi
++                    printf '%s' '\ufffd'
++                fi
++                ;;
++        esac
++        idx=$((idx + 1))
++    done
++}
++
++json_string() {
++    printf '"'
++    history_json_escape "${1:-}"
++    printf '"'
+ }
+ 
+ history_main() {
+@@ -172,13 +230,19 @@ history_main() {
+         logs+=("$part")
+     done
+     if [[ ${#logs[@]} -gt 0 ]]; then
+-        local rec
++        local rec records
++        # Process substitution hides the pipeline exit status from the reader.
++        # The limiter bounds the captured result before we publish anything.
++        if ! records=$(history_parse "${logs[@]}" | history_keep_newest "$HISTORY_LIMIT"); then
++            printf '%s\n' 'Could not read operation history.' >&2
++            return 1
++        fi
+         while IFS= read -r rec; do
+             case "$rec" in
+                 S$'\t'*) sessions+=("${rec#S$'\t'}") ;;
+                 O$'\t'*) operations+=("${rec#O$'\t'}") ;;
+             esac
+-        done < <(history_parse "${logs[@]}" | history_keep_newest "$HISTORY_LIMIT")
++        done <<< "$records"
+     fi
+ 
+     # Newest first, at most the limit.
+diff --git a/tests/history.bats b/tests/history.bats
+index 1aa97982..0a3c6896 100644
+--- a/tests/history.bats
++++ b/tests/history.bats
+@@ -127,3 +127,56 @@ LOG
+     [ "$status" -eq 0 ]
+     [[ "$output" == *"Install: "* ]]
+ }
++
++@test "history JSON replaces malformed UTF-8 without changing log bytes" {
++    mkdir -p "$(dirname "$(log_file)")"
++    printf '%s\n' \
++        $'[2026-11-01 10:00:00] [clean run=1] REMOVED /valid/\xe6\x96\x87-e\xcc\x81-\xf0\x9f\x98\x80 (ok)' \
++        $'[2026-11-01 10:00:01] [clean run=1] SKIPPED /invalid/\xff\xc0\xaf\xed\xa0\x80\xf4\x90\x80\x80\xe2\x82 (detail\xff)' \
++        > "$(log_file)"
++    cp "$(log_file)" "$TEST_ROOT/original"
++    run env LC_ALL=C bash "$REPO/mole" history --json
++    [ "$status" -eq 0 ]
++    printf '%s' "$output" | python3 -c '
++import json, sys
++data = json.loads(sys.stdin.buffer.read().decode("utf-8", "strict"))
++invalid, valid = data["operations"]
++assert valid["path"] == "/valid/\u6587-e\u0301-\U0001f600", valid
++assert invalid["path"] == "/invalid/" + "\ufffd" * 12, invalid
++assert invalid["detail"] == "detail\ufffd", invalid
++assert data["sessions"][0]["operation_count"] == 2
++'
++    cmp "$(log_file)" "$TEST_ROOT/original"
++}
++
++@test "history exits nonzero and publishes no output when either parser stage fails" {
++    mkdir -p "$(dirname "$(log_file)")"
++    printf '%s\n' '[2026-11-01 10:00:00] [clean run=1] REMOVED /fixture/file (ok)' > "$(log_file)"
++    export HISTORY_REAL_AWK
++    HISTORY_REAL_AWK="$(command -v awk)"
++    # shellcheck disable=SC2016 # Expanded by the awk stand-in.
++
++    fake_command awk '
++        if [[ "$1" == "-v" && "$2" == n=* ]]; then
++            stage=limit
++        else
++            stage=parse
++        fi
++        "$HISTORY_REAL_AWK" "$@" || exit $?
++        if [[ "$stage" == "$HISTORY_FAIL_STAGE" ]]; then
++            echo "fixture failed $stage after output" >&2
++            exit 7
++        fi
++    '
++    for stage in parse limit; do
++        for format in --json --limit=20; do
++            if HISTORY_FAIL_STAGE="$stage" bash "$REPO/mole" history "$format" > "$TEST_ROOT/stdout" 2> "$TEST_ROOT/stderr"; then
++                printf 'history succeeded despite failing stage %s\n' "$stage" >&2
++                return 1
++            fi
++            grep -Fq "fixture failed $stage after output" "$TEST_ROOT/stderr"
++            grep -Fq 'Could not read operation history' "$TEST_ROOT/stderr"
++            [ ! -s "$TEST_ROOT/stdout" ]
++        done
++    done
++}
