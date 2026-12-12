@@ -1,5 +1,5 @@
 diff --git a/cmd/analyze/analyze_test.go b/cmd/analyze/analyze_test.go
-index b0be2838..96b5992c 100644
+index b0be2838..db76ab43 100644
 --- a/cmd/analyze/analyze_test.go
 +++ b/cmd/analyze/analyze_test.go
 @@ -31,7 +31,7 @@ const liveScanCancellationBudget = 250 * time.Millisecond
@@ -41,6 +41,50 @@ index b0be2838..96b5992c 100644
  	for i := range overviewCacheMaxEntries + 1 {
  		overviewSnapshotCache[fmt.Sprintf("/dir-%04d", i)] = overviewSizeSnapshot{
  			Size:          int64(i + 1),
+@@ -1405,17 +1405,29 @@ func TestInvalidateCacheTreeDropsChildSnapshotsInOneSave(t *testing.T) {
+ 		}
+ 	}
+ 
++	unrelated := filepath.Join(home, "unrelated")
++	if err := storeOverviewSize(unrelated, 2048); err != nil {
++		t.Fatal(err)
++	}
+ 	storePath, err := getOverviewSizeStorePath()
+ 	if err != nil {
+ 		t.Fatalf("getOverviewSizeStorePath: %v", err)
+ 	}
+-	if err := os.Remove(storePath); err != nil {
+-		t.Fatalf("remove store: %v", err)
++	before, err := os.Stat(storePath)
++	if err != nil {
++		t.Fatal(err)
++	}
++	invalidateCacheTree(parent)
++	after, err := os.Stat(storePath)
++	if err != nil || os.SameFile(before, after) {
++		t.Fatalf("the invalidation did not replace the store: %v", err)
+ 	}
+-
+ 	invalidateCacheTree(parent)
++	repeated, err := os.Stat(storePath)
++	if err != nil || !os.SameFile(after, repeated) {
++		t.Fatalf("repeating the invalidation rewrote the store: %v", err)
++	}
+ 
+-	// Exactly one save recreated the file, and it holds none of the tree.
+ 	data, err := os.ReadFile(storePath)
+ 	if err != nil {
+ 		t.Fatalf("expected the invalidation to persist once: %v", err)
+@@ -1424,6 +1436,9 @@ func TestInvalidateCacheTreeDropsChildSnapshotsInOneSave(t *testing.T) {
+ 	if err := json.Unmarshal(data, &persisted); err != nil {
+ 		t.Fatalf("unmarshal store: %v", err)
+ 	}
++	if persisted[unrelated].Size != 2048 {
++		t.Fatalf("unrelated snapshot was dropped: %+v", persisted)
++	}
+ 	for _, dir := range []string{parent, childA, childB} {
+ 		if _, ok := persisted[dir]; ok {
+ 			t.Fatalf("expected %s snapshot to be dropped", dir)
 diff --git a/cmd/analyze/cache.go b/cmd/analyze/cache.go
 index 55aead3d..7b647218 100644
 --- a/cmd/analyze/cache.go
