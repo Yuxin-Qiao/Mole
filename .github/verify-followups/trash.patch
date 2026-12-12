@@ -277,10 +277,19 @@ index 4e17d741..85f77ed8 100644
  			m.entriesAll = slices.Clone(cached.Entries)
  			m.entries = m.entriesAll
 diff --git a/cmd/analyze/view.go b/cmd/analyze/view.go
-index 27989859..af2196cb 100644
+index 27989859..b3c0dd30 100644
 --- a/cmd/analyze/view.go
 +++ b/cmd/analyze/view.go
-@@ -184,7 +184,7 @@ func (m model) View() string {
+@@ -6,6 +6,8 @@ import (
+ 	"strconv"
+ 	"strings"
+ 	"sync/atomic"
++
++	"github.com/charmbracelet/x/ansi"
+ 	"unicode"
+ )
+ 
+@@ -184,7 +186,7 @@ func (m model) View() string {
  				fmt.Fprintln(&b, "  No large files found")
  			}
  		} else {
@@ -289,7 +298,7 @@ index 27989859..af2196cb 100644
  			start := max(m.largeOffset, 0)
  			end := min(start+viewport, len(m.largeFiles))
  			maxLargeSize := maxLargeFileSize(m.largeFiles)
-@@ -322,7 +322,7 @@ func (m model) View() string {
+@@ -322,7 +324,7 @@ func (m model) View() string {
  			} else {
  				maxSize := maxDirEntrySize(m.entries)
  
@@ -298,7 +307,7 @@ index 27989859..af2196cb 100644
  				indexWidth := max(2, len(strconv.Itoa(len(m.entries))))
  				barW := calculateBarWidth(m.width)
  				nameWidth := max(1, calculateNameWidth(m.width)-(indexWidth-2))
-@@ -472,10 +472,39 @@ func (m model) View() string {
+@@ -472,10 +474,39 @@ func (m model) View() string {
  			fmt.Fprintf(&b, "%sApp bundle: only the bundle moves to Trash. Use %s to also remove its support files.%s\n",
  				colorYellow, uninstallCommandForApp(m.deleteTarget.Name), colorReset)
  		}
