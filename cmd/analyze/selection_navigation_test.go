@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestFailedDirectoryScanDropsStaleRows(t *testing.T) {
@@ -101,7 +102,7 @@ func TestFailedDirectoryScanDropsStaleRows(t *testing.T) {
 					}
 				}
 				view.width, view.height = 44, 30
-				screen := view.View()
+				screen := strings.Join(strings.Fields(ansi.Strip(view.View())), " ")
 				if !strings.Contains(screen, "Scan failed:") || !strings.Contains(screen, "no such file or directory") ||
 					strings.Contains(screen, "Empty directory") || strings.Contains(screen, "No large files found") {
 					t.Errorf("failed scan reason missing from view (top files=%v): %s", topFiles, screen)
