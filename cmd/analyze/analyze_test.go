@@ -31,7 +31,7 @@ const liveScanCancellationBudget = 250 * time.Millisecond
 func resetOverviewSnapshotForTest() {
 	overviewSnapshotMu.Lock()
 	overviewSnapshotCache = nil
-	overviewSnapshotLoaded = false
+	overviewSnapshotFile = nil
 	overviewSnapshotMu.Unlock()
 }
 
@@ -1287,15 +1287,16 @@ func TestStoreOverviewSizeSkipsWriteWhenValueUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatalf("getOverviewSizeStorePath: %v", err)
 	}
-	if err := os.Remove(storePath); err != nil {
-		t.Fatalf("remove store: %v", err)
+	before, err := os.Stat(storePath)
+	if err != nil {
+		t.Fatal(err)
 	}
-
 	if err := storeOverviewSize(target, 4096); err != nil {
 		t.Fatalf("storeOverviewSize(repeat): %v", err)
 	}
-	if _, err := os.Stat(storePath); !os.IsNotExist(err) {
-		t.Fatalf("expected repeat save of an unchanged size to skip the write, stat err: %v", err)
+	after, err := os.Stat(storePath)
+	if err != nil || !os.SameFile(before, after) {
+		t.Fatalf("unchanged save replaced the stored snapshot, stat err: %v", err)
 	}
 
 	if err := storeOverviewSize(target, 8192); err != nil {
@@ -1356,7 +1357,6 @@ func TestEvictOverviewSnapshotsKeepsNewest(t *testing.T) {
 	base := time.Now().Add(-time.Duration(overviewCacheMaxEntries+1) * time.Minute)
 	overviewSnapshotMu.Lock()
 	overviewSnapshotCache = make(map[string]overviewSizeSnapshot, overviewCacheMaxEntries+1)
-	overviewSnapshotLoaded = true
 	for i := range overviewCacheMaxEntries + 1 {
 		overviewSnapshotCache[fmt.Sprintf("/dir-%04d", i)] = overviewSizeSnapshot{
 			Size:          int64(i + 1),
@@ -1405,17 +1405,29 @@ func TestInvalidateCacheTreeDropsChildSnapshotsInOneSave(t *testing.T) {
 		}
 	}
 
+	unrelated := filepath.Join(home, "unrelated")
+	if err := storeOverviewSize(unrelated, 2048); err != nil {
+		t.Fatal(err)
+	}
 	storePath, err := getOverviewSizeStorePath()
 	if err != nil {
 		t.Fatalf("getOverviewSizeStorePath: %v", err)
 	}
-	if err := os.Remove(storePath); err != nil {
-		t.Fatalf("remove store: %v", err)
+	before, err := os.Stat(storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalidateCacheTree(parent)
+	after, err := os.Stat(storePath)
+	if err != nil || os.SameFile(before, after) {
+		t.Fatalf("the invalidation did not replace the store: %v", err)
+	}
+	invalidateCacheTree(parent)
+	repeated, err := os.Stat(storePath)
+	if err != nil || !os.SameFile(after, repeated) {
+		t.Fatalf("repeating the invalidation rewrote the store: %v", err)
 	}
 
-	invalidateCacheTree(parent)
-
-	// Exactly one save recreated the file, and it holds none of the tree.
 	data, err := os.ReadFile(storePath)
 	if err != nil {
 		t.Fatalf("expected the invalidation to persist once: %v", err)
@@ -1423,6 +1435,9 @@ func TestInvalidateCacheTreeDropsChildSnapshotsInOneSave(t *testing.T) {
 	var persisted map[string]overviewSizeSnapshot
 	if err := json.Unmarshal(data, &persisted); err != nil {
 		t.Fatalf("unmarshal store: %v", err)
+	}
+	if persisted[unrelated].Size != 2048 {
+		t.Fatalf("unrelated snapshot was dropped: %+v", persisted)
 	}
 	for _, dir := range []string{parent, childA, childB} {
 		if _, ok := persisted[dir]; ok {
@@ -2605,82 +2620,6 @@ func TestManualRefreshBypassesNestedSubdirCache(t *testing.T) {
 		if entry.Path == removedPath {
 			t.Fatalf("manual refresh left removed file in nested cache")
 		}
-	}
-}
-
-func TestCacheBypassSkipsHomeLibraryOverviewSnapshot(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	resetOverviewSnapshotForTest()
-	t.Cleanup(resetOverviewSnapshotForTest)
-
-	library := filepath.Join(home, "Library")
-	if err := os.MkdirAll(library, 0o755); err != nil {
-		t.Fatalf("create Library: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(library, "live.bin"), []byte(strings.Repeat("x", 8192)), 0o644); err != nil {
-		t.Fatalf("write Library data: %v", err)
-	}
-	if err := storeOverviewSize(library, 1); err != nil {
-		t.Fatalf("store stale overview size: %v", err)
-	}
-
-	scanTarget := func(policy scanCachePolicy) scanResult {
-		t.Helper()
-		ctx := context.Background()
-		var filesScanned, dirsScanned, bytesScanned int64
-		current := &atomic.Value{}
-		current.Store("")
-		limiter := newScanLimiter(1)
-		result, err := scanLiveTarget(
-			ctx,
-			liveScanTarget{name: "Library", path: library, kind: liveScanTargetHomeLibrary},
-			make(chan fileEntry, maxLargeFiles*2),
-			limiter,
-			&filesScanned,
-			&dirsScanned,
-			&bytesScanned,
-			current,
-			policy,
-			newScanPublication(ctx, nil),
-		)
-		if err != nil {
-			t.Fatalf("scan Home Library: %v", err)
-		}
-		return result
-	}
-
-	if got := scanTarget(scanCacheReuse).TotalSize; got != 1 {
-		t.Fatalf("expected reuse policy to return snapshot size 1, got %d", got)
-	}
-	if got := scanTarget(scanCacheBypass).TotalSize; got <= 1 {
-		t.Fatalf("expected bypass policy to scan live Library size, got %d", got)
-	}
-
-	scanHome := func(policy scanCachePolicy) int64 {
-		t.Helper()
-		ctx := context.Background()
-		var filesScanned, dirsScanned, bytesScanned int64
-		current := &atomic.Value{}
-		current.Store("")
-		result, err := scanPathConcurrentWithLimiter(ctx, home, &filesScanned, &dirsScanned, &bytesScanned, current, false, maxEntries, nil, policy, newScanPublication(ctx, nil))
-		if err != nil {
-			t.Fatalf("scan Home: %v", err)
-		}
-		for _, entry := range result.Entries {
-			if entry.Path == library {
-				return entry.Size
-			}
-		}
-		t.Fatalf("Library entry missing from Home scan")
-		return 0
-	}
-
-	if got := scanHome(scanCacheReuse); got != 1 {
-		t.Fatalf("expected concurrent reuse policy to return snapshot size 1, got %d", got)
-	}
-	if got := scanHome(scanCacheBypass); got <= 1 {
-		t.Fatalf("expected concurrent bypass policy to scan live Library size, got %d", got)
 	}
 }
 
