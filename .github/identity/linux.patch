@@ -1,3 +1,20 @@
+diff --git a/cmd/analyze/analyze_test.go b/cmd/analyze/analyze_test.go
+index fe13141a..4a7ba2c6 100644
+--- a/cmd/analyze/analyze_test.go
++++ b/cmd/analyze/analyze_test.go
+@@ -4219,7 +4219,11 @@ func TestOldSchemaSizesAreRejectedByEveryLoader(t *testing.T) {
+ 					if err != nil {
+ 						t.Fatal(err)
+ 					}
+-					entry := cacheEntry{TotalSize: 4096, TotalFiles: 1, ModTime: time.Now(), ScanTime: time.Now(), SchemaVersion: version}
++					directory, err := readDirectoryVersion(target)
++					if err != nil {
++						t.Fatal(err)
++					}
++					entry := cacheEntry{TotalSize: 4096, TotalFiles: 1, DirectoryID: directory.directoryIdentity, ModTime: directory.ModTime, ScanTime: time.Now(), SchemaVersion: version}
+ 					err = gob.NewEncoder(file).Encode(entry)
+ 					_ = file.Close()
+ 					if err != nil {
 diff --git a/cmd/analyze/cache.go b/cmd/analyze/cache.go
 index 37dcffd1..9d9c226b 100644
 --- a/cmd/analyze/cache.go
@@ -169,10 +186,10 @@ index 37dcffd1..9d9c226b 100644
  	}
 diff --git a/cmd/analyze/cache_identity_test.go b/cmd/analyze/cache_identity_test.go
 new file mode 100644
-index 00000000..36147675
+index 00000000..efd8815f
 --- /dev/null
 +++ b/cmd/analyze/cache_identity_test.go
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,96 @@
 +package main
 +
 +import (
@@ -207,6 +224,10 @@ index 00000000..36147675
 +			if got, err := loadCacheFromDisk(child); err != nil || got.TotalFiles != 1 {
 +				t.Fatalf("unchanged directory cache = %v, %v", got, err)
 +			}
++			fromDisk := runScanResultCmd(t, m.scanCmd(child))
++			if fromDisk.err != nil || fromDisk.result.TotalFiles != 1 || fromDisk.stale {
++				t.Fatalf("unchanged directory scan did not use the current listing: %+v", fromDisk)
++			}
 +			before, err := os.Stat(child)
 +			if err != nil {
 +				t.Fatal(err)
@@ -238,7 +259,7 @@ index 00000000..36147675
 +			}
 +			m.entries = []dirEntry{{Name: "child", Path: child, IsDir: true}}
 +			m.entriesAll = m.entries
-+			m.cache[child] = historyEntryFromScanResult(child, old.result, historyEntry{}, false)
++			m.cache[child] = historyEntryFromScanResult(child, fromDisk.result, historyEntry{}, false)
 +			next, cmd := m.enterSelectedDir()
 +			entered := next.(model)
 +			if cmd == nil || !entered.scanning || len(entered.entries) != 0 {
@@ -247,7 +268,7 @@ index 00000000..36147675
 +			entered.cancelLiveScan()
 +
 +			m.path = filepath.Join(child, "another")
-+			m.history = []historyEntry{historyEntryFromScanResult(child, old.result, historyEntry{}, false)}
++			m.history = []historyEntry{historyEntryFromScanResult(child, fromDisk.result, historyEntry{}, false)}
 +			next, cmd = m.goBack()
 +			returned := next.(model)
 +			if cmd == nil || !returned.scanning || len(returned.entries) != 0 {

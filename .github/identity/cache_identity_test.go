@@ -32,6 +32,10 @@ func TestDirectoryCacheRejectsReplacement(t *testing.T) {
 			if got, err := loadCacheFromDisk(child); err != nil || got.TotalFiles != 1 {
 				t.Fatalf("unchanged directory cache = %v, %v", got, err)
 			}
+			fromDisk := runScanResultCmd(t, m.scanCmd(child))
+			if fromDisk.err != nil || fromDisk.result.TotalFiles != 1 || fromDisk.stale {
+				t.Fatalf("unchanged directory scan did not use the current listing: %+v", fromDisk)
+			}
 			before, err := os.Stat(child)
 			if err != nil {
 				t.Fatal(err)
@@ -63,7 +67,7 @@ func TestDirectoryCacheRejectsReplacement(t *testing.T) {
 			}
 			m.entries = []dirEntry{{Name: "child", Path: child, IsDir: true}}
 			m.entriesAll = m.entries
-			m.cache[child] = historyEntryFromScanResult(child, old.result, historyEntry{}, false)
+			m.cache[child] = historyEntryFromScanResult(child, fromDisk.result, historyEntry{}, false)
 			next, cmd := m.enterSelectedDir()
 			entered := next.(model)
 			if cmd == nil || !entered.scanning || len(entered.entries) != 0 {
@@ -72,7 +76,7 @@ func TestDirectoryCacheRejectsReplacement(t *testing.T) {
 			entered.cancelLiveScan()
 
 			m.path = filepath.Join(child, "another")
-			m.history = []historyEntry{historyEntryFromScanResult(child, old.result, historyEntry{}, false)}
+			m.history = []historyEntry{historyEntryFromScanResult(child, fromDisk.result, historyEntry{}, false)}
 			next, cmd = m.goBack()
 			returned := next.(model)
 			if cmd == nil || !returned.scanning || len(returned.entries) != 0 {
