@@ -1,0 +1,394 @@
+diff --git a/SYNC.md b/SYNC.md
+index 13b8a89c..49b1d2fb 100644
+--- a/SYNC.md
++++ b/SYNC.md
+@@ -295,5 +295,5 @@ Source: `git log V1.76.0..f7588c89` on `main`, read against `origin/linux` at `6
+ | `mo analyze` sizes a loose file in the 90-day Old Downloads row by allocated blocks, so a sparse file no longer counts at its logical length (`7cf82968`) | Pending (Mole CLI (Linux): `measureOldDownloads` in `cmd/analyze/insights.go` adds `info.Size()` for each loose file); Implemented already (Mole CLI (Windows): `measureOldDownloads` in `cmd/analyze/overview.go` counts loose files through `limiter.countFile`, which returns `diskSize`) | `TestMeasureOldDownloadsCountsAllocatedBytesOfSparseFiles`. Next check: the same allocated-size helper the Linux walk uses, with a sparse-file case. |
+ | `mo analyze --json` `total_files` counts the files inside folded directories (`8394de6c`) | Pending (Mole CLI (Linux): the folded branch of `cmd/analyze/scanner.go` sizes with `du` and returns no file count; Mole CLI (Windows): the folded branch builds its `scanResult` from `calculateDirSizeFastWithDedup` with no `TotalFiles`) | `TestPerformScanForJSONCountsFilesInsideFoldedDirectories`. Next check: whether a folded walk on each sibling can return its file count without the per-file cost `du` avoids on Linux. |
+ | `mo analyze` clears a multi-selection on going back and on leaving a view, and Delete acts only on visible rows (`7bb20848`); a failed scan leaves no row of another listing actionable (`55aa7776`); a refused or partial Trash move and a log warning wrap in directory views (`d84167c0`) | Partial on Mole CLI (Linux): `7bb20848` implemented in source (`2a6da462`, PR #2365, not released); `55aa7776` and `d84167c0` pending. Pending (Mole CLI (Windows): `cmd/analyze/update.go` still collects deletions with `for path := range m.multiSelected`, `goBack` keeps the selection, and a scan failure only sets `m.status` to `Scan failed`, the pre-fix shape) | `TestGoBackClearsSelectionAndPreventsSilentChildDelete`, `TestDeleteConfirmPrunesStaleSelectionAndRequiresVisibleTarget` (`cmd/analyze/selection_navigation_test.go`, Linux PR #2365 3/3 CI green), `TestEnterUncachedDirClearsParentRowsAndScanFailureCannotDeleteParent`, `TestDeleteFailurePartialAndAuditWarningRenderInViews`. Next check: port `55aa7776` and `d84167c0` to Linux and all three to Windows. |
+-| A full browse of Home or `~/Library` no longer overwrites their filtered overview measurement, and a full browse never reuses a filtered snapshot (`cca0bc21`), plus `HasOverviewIgnoredDirs` (`861230e8`, PR `#2371`, schema v18) keeping overview rows with `CloudStorage` / `Mobile Documents` isolated after full or shortened browses | Implemented in Mole CLI (Linux) source (`594fa511`, PR `#2372`, schema v15, covering Home, `.gvfs`, and filtered snapshots; not released); Implemented already (Mole CLI (Windows): `cmd/analyze/update.go:241-243` keeps full folder scans out of `overviewSizeCache` and has no `overviewDuIgnoreNames` or `overview_sizes.json`) | `TestFullBrowseDoesNotOverwriteHomeAndLibraryOverviewCaches`, `TestFullBrowseScannersSkipFilteredLibraryOverviewSnapshot`, `TestFilteredInsightOverviewSizeSurvivesFullBrowse`; Linux `TestFilteredOverviewKeepsItsSizeAfterFullBrowse`, `TestFullHomeBrowseDoesNotUseFilteredCacheSnapshot` (PR `#2372` 3/3 CI green). No next check. |
++| A full browse of Home or `~/Library` no longer overwrites their filtered overview measurement, and a full browse never reuses a filtered snapshot (`cca0bc21`), plus `HasOverviewIgnoredDirs` (`861230e8`, PR `#2371`, schema v18) keeping overview rows with `CloudStorage` / `Mobile Documents` isolated after full or shortened browses | Implemented in Mole CLI (Linux) source (`594fa511`, PR `#2372`, schema v15, covering Home, `.gvfs`, and filtered snapshots; not released); Implemented already (Mole CLI (Windows): `cmd/analyze/update.go:241-243` keeps full folder scans out of `overviewSizeCache` and has no `overviewDuIgnoreNames` or `overview_sizes.json`) | `TestFullBrowseDoesNotOverwriteHomeAndLibraryOverviewCaches`, `TestFullBrowseScannersSkipFilteredLibraryOverviewSnapshot`, `TestFilteredInsightOverviewSizeSurvivesFullBrowse`; Linux `TestFilteredOverviewKeepsItsSizeAfterFullBrowse`, `TestFullHomeBrowseDoesNotUseFilteredCacheSnapshot` (PR `#2372` 3/3 CI green). A complete Home scan also uses the regular Library directory scan and its listing cache. An overview snapshot contains only size and coverage, so it cannot supply file counts, large files, or hardlink identities. `TestHomeBrowseUsesFullScanDespiteOverviewSnapshot` covers both live and JSON scans; the local Linux counterpart awaits native verification. |
+ | `mo analyze --json` takes several paths and prints one JSONL line per root, with `duration_ms` (`7c9ec450`) | Pending (Mole CLI (Linux), Mole CLI (Windows): neither accepts several paths nor prints `duration_ms`) | A feature, not a defect: recording the row authorizes no port. Next check: the maintainer's decision whether the siblings should accept it. |
+diff --git a/cmd/analyze/analyze_test.go b/cmd/analyze/analyze_test.go
+index 551db415..dea9a013 100644
+--- a/cmd/analyze/analyze_test.go
++++ b/cmd/analyze/analyze_test.go
+@@ -2608,82 +2608,6 @@ func TestManualRefreshBypassesNestedSubdirCache(t *testing.T) {
+ 	}
+ }
+ 
+-func TestCacheBypassSkipsHomeLibraryOverviewSnapshot(t *testing.T) {
+-	home := t.TempDir()
+-	t.Setenv("HOME", home)
+-	resetOverviewSnapshotForTest()
+-	t.Cleanup(resetOverviewSnapshotForTest)
+-
+-	library := filepath.Join(home, "Library")
+-	if err := os.MkdirAll(library, 0o755); err != nil {
+-		t.Fatalf("create Library: %v", err)
+-	}
+-	if err := os.WriteFile(filepath.Join(library, "live.bin"), []byte(strings.Repeat("x", 8192)), 0o644); err != nil {
+-		t.Fatalf("write Library data: %v", err)
+-	}
+-	if err := storeOverviewSize(library, 1); err != nil {
+-		t.Fatalf("store stale overview size: %v", err)
+-	}
+-
+-	scanTarget := func(policy scanCachePolicy) scanResult {
+-		t.Helper()
+-		ctx := context.Background()
+-		var filesScanned, dirsScanned, bytesScanned int64
+-		current := &atomic.Value{}
+-		current.Store("")
+-		limiter := newScanLimiter(1)
+-		result, err := scanLiveTarget(
+-			ctx,
+-			liveScanTarget{name: "Library", path: library, kind: liveScanTargetHomeLibrary},
+-			make(chan fileEntry, maxLargeFiles*2),
+-			limiter,
+-			&filesScanned,
+-			&dirsScanned,
+-			&bytesScanned,
+-			current,
+-			policy,
+-			newScanPublication(ctx, nil),
+-		)
+-		if err != nil {
+-			t.Fatalf("scan Home Library: %v", err)
+-		}
+-		return result
+-	}
+-
+-	if got := scanTarget(scanCacheReuse).TotalSize; got != 1 {
+-		t.Fatalf("expected reuse policy to return snapshot size 1, got %d", got)
+-	}
+-	if got := scanTarget(scanCacheBypass).TotalSize; got <= 1 {
+-		t.Fatalf("expected bypass policy to scan live Library size, got %d", got)
+-	}
+-
+-	scanHome := func(policy scanCachePolicy) int64 {
+-		t.Helper()
+-		ctx := context.Background()
+-		var filesScanned, dirsScanned, bytesScanned int64
+-		current := &atomic.Value{}
+-		current.Store("")
+-		result, err := scanPathConcurrentWithLimiter(ctx, home, &filesScanned, &dirsScanned, &bytesScanned, current, false, maxEntries, nil, policy, newScanPublication(ctx, nil))
+-		if err != nil {
+-			t.Fatalf("scan Home: %v", err)
+-		}
+-		for _, entry := range result.Entries {
+-			if entry.Path == library {
+-				return entry.Size
+-			}
+-		}
+-		t.Fatalf("Library entry missing from Home scan")
+-		return 0
+-	}
+-
+-	if got := scanHome(scanCacheReuse); got != 1 {
+-		t.Fatalf("expected concurrent reuse policy to return snapshot size 1, got %d", got)
+-	}
+-	if got := scanHome(scanCacheBypass); got <= 1 {
+-		t.Fatalf("expected concurrent bypass policy to scan live Library size, got %d", got)
+-	}
+-}
+-
+ func TestLiveScanStartPreservesEntryFilterBackingList(t *testing.T) {
+ 	root := t.TempDir()
+ 	// The filter matches the whole path too, and the temp root is random: a
+diff --git a/cmd/analyze/cache.go b/cmd/analyze/cache.go
+index 55aead3d..e8508ca5 100644
+--- a/cmd/analyze/cache.go
++++ b/cmd/analyze/cache.go
+@@ -43,7 +43,8 @@ import (
+ // v16: full Home and ~/Library browse totals no longer populate overview caches.
+ // v17: folded directories include their file counts in TotalFiles.
+ // v18: other overview rows also keep filtered sizes separate from full browses.
+-const cacheSchemaVersion = 18
++// v19: full Home scans use directory results instead of size-only overview snapshots.
++const cacheSchemaVersion = 19
+ 
+ type overviewSizeSnapshot struct {
+ 	Size          int64     `json:"size"`
+@@ -173,53 +174,29 @@ func loadStoredOverviewSize(path string) (int64, error) {
+ }
+ 
+ func loadStoredOverviewMeasurement(path string) (int64, scanState, error) {
+-	size, state, _, err := loadStoredOverviewSnapshot(path)
+-	return size, state, err
+-}
+-
+-// loadUnfilteredOverviewMeasurement returns a stored overview snapshot only
+-// when it was measured without overview exclusions and the directory currently
+-// has no overview-ignored subtrees. Full-browse scanners use this guard so a
+-// filtered overview snapshot (e.g. ~/Library without CloudStorage) is never
+-// reused for full-directory accounting, even if the excluded folder was later
+-// renamed or moved.
+-func loadUnfilteredOverviewMeasurement(path string) (int64, scanState, error) {
+-	if overviewMeasurementExcludesSubtrees(path) {
+-		return 0, scanComplete, os.ErrNotExist
+-	}
+-	size, state, filtered, err := loadStoredOverviewSnapshot(path)
+-	if err != nil {
+-		return 0, scanComplete, err
+-	}
+-	if filtered {
+-		return 0, scanComplete, os.ErrNotExist
+-	}
+-	return size, state, nil
+-}
+ 
+-func loadStoredOverviewSnapshot(path string) (int64, scanState, bool, error) {
+ 	if path == "" {
+-		return 0, scanComplete, false, fmt.Errorf("empty path")
++		return 0, scanComplete, fmt.Errorf("empty path")
+ 	}
+ 	path = filepath.Clean(path)
+ 	overviewSnapshotMu.Lock()
+ 	defer overviewSnapshotMu.Unlock()
+ 	if err := ensureOverviewSnapshotCacheLocked(); err != nil {
+-		return 0, scanComplete, false, err
++		return 0, scanComplete, err
+ 	}
+ 	if overviewSnapshotCache == nil {
+-		return 0, scanComplete, false, fmt.Errorf("snapshot cache unavailable")
++		return 0, scanComplete, fmt.Errorf("snapshot cache unavailable")
+ 	}
+ 	if snapshot, ok := overviewSnapshotCache[path]; ok && snapshot.Size > 0 {
+ 		if stampWithin(time.Now(), snapshot.Updated, overviewCacheTTL) {
+ 			if snapshot.Partial {
+-				return snapshot.Size, scanPartial, snapshot.Filtered, nil
++				return snapshot.Size, scanPartial, nil
+ 			}
+-			return snapshot.Size, scanComplete, snapshot.Filtered, nil
++			return snapshot.Size, scanComplete, nil
+ 		}
+-		return 0, scanComplete, false, fmt.Errorf("snapshot expired")
++		return 0, scanComplete, fmt.Errorf("snapshot expired")
+ 	}
+-	return 0, scanComplete, false, fmt.Errorf("snapshot not found")
++	return 0, scanComplete, fmt.Errorf("snapshot not found")
+ }
+ 
+ func storeOverviewSize(path string, size int64) error {
+diff --git a/cmd/analyze/home_overview_browse_test.go b/cmd/analyze/home_overview_browse_test.go
+new file mode 100644
+index 00000000..70961b51
+--- /dev/null
++++ b/cmd/analyze/home_overview_browse_test.go
+@@ -0,0 +1,69 @@
++package main
++
++import (
++	"bytes"
++	"context"
++	"os"
++	"path/filepath"
++	"slices"
++	"testing"
++)
++
++func TestHomeBrowseUsesFullScanDespiteOverviewSnapshot(t *testing.T) {
++	for _, spelling := range []string{"plain", "trailing slash"} {
++		t.Run(spelling, func(t *testing.T) {
++			home := t.TempDir()
++			homeEnv := home
++			if spelling != "plain" {
++				homeEnv += string(os.PathSeparator)
++			}
++			t.Setenv("HOME", homeEnv)
++			resetOverviewSnapshotForTest()
++			t.Cleanup(resetOverviewSnapshotForTest)
++			special := filepath.Join(home, "Library")
++			if err := os.Mkdir(special, 0700); err != nil {
++				t.Fatal(err)
++			}
++			if err := os.Mkdir(filepath.Join(home, "Documents"), 0700); err != nil {
++				t.Fatal(err)
++			}
++			large := filepath.Join(special, "large.bin")
++			if err := os.WriteFile(large, bytes.Repeat([]byte{'x'}, 8<<20), 0600); err != nil {
++				t.Fatal(err)
++			}
++			shared := filepath.Join(special, "shared.bin")
++			if err := os.WriteFile(shared, bytes.Repeat([]byte{'y'}, 8192), 0600); err != nil {
++				t.Fatal(err)
++			}
++			if err := os.Link(shared, filepath.Join(home, "Documents", "linked.bin")); err != nil {
++				t.Fatal(err)
++			}
++
++			if _, err := measureOverviewSize(context.Background(), special); err != nil {
++				t.Fatal(err)
++			}
++			resetOverviewSnapshotForTest()
++			if size, err := loadStoredOverviewSize(special); err != nil || size <= 0 {
++				t.Fatalf("overview snapshot = %d, %v", size, err)
++			}
++
++			model := newModel(home, false)
++			cold := runScanResultCmd(t, model.scanBypassingCacheCmd(home))
++			if cold.err != nil || cold.result.TotalFiles < 3 || cold.result.State != scanComplete || !slices.ContainsFunc(cold.result.LargeFiles, func(file fileEntry) bool { return file.Path == large }) {
++				t.Fatalf("full scan control failed: %+v", cold)
++			}
++			model = newModel(home, false)
++			live := runScanResultCmd(t, model.scanFreshCmd(home))
++			if live.err != nil {
++				t.Fatal(live.err)
++			}
++			if live.result.TotalSize != cold.result.TotalSize || live.result.TotalFiles != cold.result.TotalFiles || live.result.State != scanComplete || !slices.ContainsFunc(live.result.LargeFiles, func(file fileEntry) bool { return file.Path == large }) {
++				t.Errorf("warm live scan got %d bytes, %d files, state %s, large files %v; want full scan of %d bytes and %d files including %s", live.result.TotalSize, live.result.TotalFiles, live.result.State, live.result.LargeFiles, cold.result.TotalSize, cold.result.TotalFiles, large)
++			}
++			json := performDirectoryScanForJSON(home)
++			if json.TotalSize != cold.result.TotalSize || json.TotalFiles != cold.result.TotalFiles || json.ScanStatus != scanComplete || !slices.ContainsFunc(json.LargeFiles, func(file jsonFileEntry) bool { return file.Path == large }) {
++				t.Errorf("directory JSON got %d bytes, %d files, state %s, large files %v; want full scan of %d bytes and %d files including %s", json.TotalSize, json.TotalFiles, json.ScanStatus, json.LargeFiles, cold.result.TotalSize, cold.result.TotalFiles, large)
++			}
++		})
++	}
++}
+diff --git a/cmd/analyze/live_scan.go b/cmd/analyze/live_scan.go
+index 91cee6e0..f6bad0fc 100644
+--- a/cmd/analyze/live_scan.go
++++ b/cmd/analyze/live_scan.go
+@@ -25,7 +25,6 @@ type liveScanTargetKind int
+ const (
+ 	liveScanTargetDirectory liveScanTargetKind = iota + 1
+ 	liveScanTargetFoldedDirectory
+-	liveScanTargetHomeLibrary
+ )
+ 
+ type liveScanTarget struct {
+@@ -150,8 +149,6 @@ func readLiveScanInitialEntries(root string, limiter *scanLimiter) (scanResult,
+ 	}
+ 
+ 	isRootDir := root == "/"
+-	home := os.Getenv("HOME")
+-	isHomeDir := home != "" && root == home
+ 	rootDevice := scanDeviceOf(root)
+ 
+ 	entries := make([]dirEntry, 0, len(children))
+@@ -215,9 +212,7 @@ func readLiveScanInitialEntries(root string, limiter *scanLimiter) (scanResult,
+ 			}
+ 
+ 			targetKind := liveScanTargetDirectory
+-			if isHomeDir && child.Name() == "Library" {
+-				targetKind = liveScanTargetHomeLibrary
+-			} else if shouldFoldDirWithPath(child.Name(), fullPath) {
++			if shouldFoldDirWithPath(child.Name(), fullPath) {
+ 				targetKind = liveScanTargetFoldedDirectory
+ 			}
+ 
+@@ -485,12 +480,6 @@ func scanLiveTarget(ctx context.Context, target liveScanTarget, largeFileChan ch
+ 	}
+ 
+ 	switch target.kind {
+-	case liveScanTargetHomeLibrary:
+-		if cachePolicy == scanCacheReuse {
+-			if cached, state, err := loadUnfilteredOverviewMeasurement(target.path); err == nil && cached > 0 {
+-				return scanResult{TotalSize: cached, State: state}, nil
+-			}
+-		}
+ 	case liveScanTargetFoldedDirectory:
+ 		folded, err := measureFoldedDirWithLimiter(ctx, target.path, limiter, filesScanned, dirsScanned, bytesScanned, currentPath)
+ 		if ctx.Err() != nil {
+diff --git a/cmd/analyze/scanner.go b/cmd/analyze/scanner.go
+index 3e77989a..4143785a 100644
+--- a/cmd/analyze/scanner.go
++++ b/cmd/analyze/scanner.go
+@@ -392,8 +392,6 @@ func scanPathConcurrentWithLimiter(ctx context.Context, root string, filesScanne
+ 	})
+ 
+ 	isRootDir := root == "/"
+-	home := os.Getenv("HOME")
+-	isHomeDir := home != "" && root == home
+ 	rootDevice := scanDeviceOf(root)
+ 
+ scanChildren:
+@@ -457,55 +455,6 @@ scanChildren:
+ 				continue
+ 			}
+ 
+-			// ~/Library is scanned separately; reuse cache when possible.
+-			if isHomeDir && child.Name() == "Library" {
+-				processDir := func(name, path string) {
+-					if ctx.Err() != nil {
+-						return
+-					}
+-					result := scanResult{}
+-					if cachePolicy == scanCacheReuse {
+-						if cached, state, err := loadUnfilteredOverviewMeasurement(path); err == nil && cached > 0 {
+-							result.TotalSize = cached
+-							result.State = state
+-						}
+-					}
+-					if result.TotalSize <= 0 {
+-						result = scanSubdirWithCache(ctx, path, largeFileChan, limiter, filesScanned, dirsScanned, bytesScanned, currentPath, cachePolicy, publication)
+-					}
+-					if ctx.Err() != nil {
+-						return
+-					}
+-					noteChildResult(result)
+-					atomic.AddInt64(&total, result.TotalSize)
+-					if result.TotalFiles > 0 {
+-						subtreeFilesScanned.Add(result.TotalFiles)
+-					}
+-					if result.hasSharedFiles {
+-						hasSharedFiles.Store(true)
+-					}
+-					atomic.AddInt64(dirsScanned, 1)
+-
+-					trySend(ctx, entryChan, dirEntry{
+-						Name:       name,
+-						Path:       path,
+-						Size:       result.TotalSize,
+-						State:      result.State,
+-						IsDir:      true,
+-						LastAccess: time.Time{},
+-					}, scanSendTimeout)
+-				}
+-				if limiter.tryAcquireEntry() {
+-					wg.Go(func() {
+-						defer limiter.releaseEntry()
+-						processDir(child.Name(), fullPath)
+-					})
+-				} else {
+-					processDir(child.Name(), fullPath)
+-				}
+-				continue
+-			}
+-
+ 			// Folded dirs: size via the native getattrlistbulk walker so they
+ 			// share hardlink/APFS-clone deduplication and avoid shelling out to du.
+ 			if shouldFoldDirWithPath(child.Name(), fullPath) {
+@@ -1239,31 +1188,6 @@ func overviewIgnoreNamesForPath(path string) []string {
+ 	return ignoreNames
+ }
+ 
+-// overviewMeasurementExcludesSubtrees reports whether an overview measurement
+-// of path omits subtrees that a full directory browse counts (Home excludes
+-// ~/Library; any directory containing overviewDuIgnoreNames excludes them, and
+-// unreadable directories fail closed). Full-browse scanners must not reuse an
+-// overview snapshot when this returns true.
+-func overviewMeasurementExcludesSubtrees(path string) bool {
+-	if path == "" {
+-		return false
+-	}
+-	cleanPath := filepath.Clean(path)
+-	if home := os.Getenv("HOME"); home != "" && cleanPath == filepath.Clean(home) {
+-		return true
+-	}
+-	entries, err := os.ReadDir(cleanPath)
+-	if err != nil {
+-		return true
+-	}
+-	for _, entry := range entries {
+-		if overviewDuIgnoreNames[entry.Name()] && entry.IsDir() {
+-			return true
+-		}
+-	}
+-	return false
+-}
+-
+ func getDirectorySizeFromDuSkippingImmediateChild(ctx context.Context, path string, excludePath string, runDuSize func(...string) (int64, error)) (int64, error) {
+ 	path = filepath.Clean(path)
+ 	excludePath = filepath.Clean(excludePath)
