@@ -86,7 +86,7 @@ index b0be2838..db76ab43 100644
  		if _, ok := persisted[dir]; ok {
  			t.Fatalf("expected %s snapshot to be dropped", dir)
 diff --git a/cmd/analyze/cache.go b/cmd/analyze/cache.go
-index 55aead3d..7b647218 100644
+index 55aead3d..ce6e42c4 100644
 --- a/cmd/analyze/cache.go
 +++ b/cmd/analyze/cache.go
 @@ -21,6 +21,7 @@ import (
@@ -110,32 +110,30 @@ index 55aead3d..7b647218 100644
  )
  
  func snapshotFromModel(m model) historyEntry {
-@@ -106,35 +107,41 @@ func historyEntryFromScanResult(path string, result scanResult, previous history
- 	return entry
+@@ -107,34 +108,48 @@ func historyEntryFromScanResult(path string, result scanResult, previous history
  }
  
--func ensureOverviewSnapshotCacheLocked() error {
+ func ensureOverviewSnapshotCacheLocked() error {
 -	if overviewSnapshotLoaded {
-+// Atomic replacement gives each published file a new identity. Reuse the
-+// decoded map until another writer updates the file.
-+func ensureOverviewSnapshotCacheLocked(storePath string) error {
-+	info, err := os.Stat(storePath)
-+	if errors.Is(err, os.ErrNotExist) {
-+		overviewSnapshotCache = make(map[string]overviewSizeSnapshot)
-+		overviewSnapshotFile = nil
- 		return nil
- 	}
--	storePath, err := getOverviewSizeStorePath()
+-		return nil
+-	}
+ 	storePath, err := getOverviewSizeStorePath()
  	if err != nil {
  		return err
  	}
 -	data, err := os.ReadFile(storePath)
-+	if old := overviewSnapshotFile; old != nil && os.SameFile(old, info) &&
-+		old.ModTime().Equal(info.ModTime()) && old.Size() == info.Size() {
++	return refreshOverviewSnapshotCacheLocked(storePath)
++}
++
++// Atomic replacement gives each published file a new identity. Reuse the
++// decoded map until another writer updates the file.
++func refreshOverviewSnapshotCacheLocked(storePath string) error {
++	info, err := os.Stat(storePath)
++	if errors.Is(err, os.ErrNotExist) {
++		overviewSnapshotCache = make(map[string]overviewSizeSnapshot)
++		overviewSnapshotFile = nil
 +		return nil
 +	}
-+
-+	file, err := os.Open(storePath)
  	if err != nil {
 -		if os.IsNotExist(err) {
 -			overviewSnapshotCache = make(map[string]overviewSizeSnapshot)
@@ -147,7 +145,15 @@ index 55aead3d..7b647218 100644
 -	if len(data) == 0 {
 -		overviewSnapshotCache = make(map[string]overviewSizeSnapshot)
 -		overviewSnapshotLoaded = true
--		return nil
++	if old := overviewSnapshotFile; old != nil && os.SameFile(old, info) &&
++		old.ModTime().Equal(info.ModTime()) && old.Size() == info.Size() {
+ 		return nil
+ 	}
++
++	file, err := os.Open(storePath)
++	if err != nil {
++		return err
++	}
 +	defer file.Close() //nolint:errcheck
 +	info, err = file.Stat()
 +	if err != nil {
@@ -156,7 +162,7 @@ index 55aead3d..7b647218 100644
 +	data, err := io.ReadAll(file)
 +	if err != nil {
 +		return err
- 	}
++	}
  	var snapshots map[string]overviewSizeSnapshot
  	if err := json.Unmarshal(data, &snapshots); err != nil || snapshots == nil {
 -		backupPath := storePath + ".corrupt"
@@ -170,7 +176,7 @@ index 55aead3d..7b647218 100644
  	}
  	// Drop what the loader would refuse anyway. Snapshots were only ever added,
  	// so without this every directory ever browsed stayed in the file forever,
-@@ -146,7 +153,7 @@ func ensureOverviewSnapshotCacheLocked() error {
+@@ -146,7 +161,7 @@ func ensureOverviewSnapshotCacheLocked() error {
  		}
  	}
  	overviewSnapshotCache = snapshots
@@ -179,23 +185,7 @@ index 55aead3d..7b647218 100644
  	return nil
  }
  
-@@ -201,10 +208,14 @@ func loadStoredOverviewSnapshot(path string) (int64, scanState, bool, error) {
- 	if path == "" {
- 		return 0, scanComplete, false, fmt.Errorf("empty path")
- 	}
-+	storePath, err := getOverviewSizeStorePath()
-+	if err != nil {
-+		return 0, scanComplete, false, err
-+	}
- 	path = filepath.Clean(path)
- 	overviewSnapshotMu.Lock()
- 	defer overviewSnapshotMu.Unlock()
--	if err := ensureOverviewSnapshotCacheLocked(); err != nil {
-+	if err := ensureOverviewSnapshotCacheLocked(storePath); err != nil {
- 		return 0, scanComplete, false, err
- 	}
- 	if overviewSnapshotCache == nil {
-@@ -240,32 +251,26 @@ func storeOverviewSnapshot(path string, size int64, partial, filtered bool) erro
+@@ -240,32 +255,26 @@ func storeOverviewSnapshot(path string, size int64, partial, filtered bool) erro
  		return fmt.Errorf("invalid overview size")
  	}
  	path = filepath.Clean(path)
@@ -248,7 +238,7 @@ index 55aead3d..7b647218 100644
  }
  
  // evictOverviewSnapshotsLocked keeps the store bounded by dropping the oldest
-@@ -290,11 +295,36 @@ func evictOverviewSnapshotsLocked() {
+@@ -290,11 +299,36 @@ func evictOverviewSnapshotsLocked() {
  	}
  }
  
@@ -271,7 +261,7 @@ index 55aead3d..7b647218 100644
 +	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX); err != nil {
 +		return err
 +	}
-+	if err := ensureOverviewSnapshotCacheLocked(storePath); err != nil {
++	if err := refreshOverviewSnapshotCacheLocked(storePath); err != nil {
 +		return err
 +	}
 +	if !update() {
@@ -286,7 +276,7 @@ index 55aead3d..7b647218 100644
  	// No indentation: nothing reads this by eye, and the padding was a third of
  	// a file rewritten on every save.
  	data, err := json.Marshal(overviewSnapshotCache)
-@@ -945,28 +975,20 @@ func removeOverviewSnapshots(paths ...string) {
+@@ -945,28 +979,20 @@ func removeOverviewSnapshots(paths ...string) {
  	if len(paths) == 0 {
  		return
  	}
