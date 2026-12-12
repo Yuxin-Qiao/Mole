@@ -127,10 +127,10 @@ index 7063a762..1a2e86d7 100755
  
      # Newest first, at most the limit.
 diff --git a/tests/history.bats b/tests/history.bats
-index 1aa97982..0a3c6896 100644
+index 1aa97982..c7180e50 100644
 --- a/tests/history.bats
 +++ b/tests/history.bats
-@@ -127,3 +127,56 @@ LOG
+@@ -127,3 +127,57 @@ LOG
      [ "$status" -eq 0 ]
      [[ "$output" == *"Install: "* ]]
  }
@@ -146,14 +146,15 @@ index 1aa97982..0a3c6896 100644
 +    [ "$status" -eq 0 ]
 +    printf '%s' "$output" | python3 -c '
 +import json, sys
++from pathlib import Path
 +data = json.loads(sys.stdin.buffer.read().decode("utf-8", "strict"))
 +invalid, valid = data["operations"]
 +assert valid["path"] == "/valid/\u6587-e\u0301-\U0001f600", valid
 +assert invalid["path"] == "/invalid/" + "\ufffd" * 12, invalid
 +assert invalid["detail"] == "detail\ufffd", invalid
 +assert data["sessions"][0]["operation_count"] == 2
-+'
-+    cmp "$(log_file)" "$TEST_ROOT/original"
++assert Path(sys.argv[1]).read_bytes() == Path(sys.argv[2]).read_bytes()
++' "$(log_file)" "$TEST_ROOT/original"
 +}
 +
 +@test "history exits nonzero and publishes no output when either parser stage fails" {
