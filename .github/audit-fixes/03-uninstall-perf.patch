@@ -1,6 +1,8 @@
+diff --git a/bin/uninstall.sh b/bin/uninstall.sh
+index cafd01ea..3ec8493b 100755
 --- a/bin/uninstall.sh
 +++ b/bin/uninstall.sh
-@@ -2176,7 +2176,7 @@
+@@ -2176,7 +2176,7 @@ match_apps_by_name() {
  }
  
  # Escape a field for a JSON string without changing the filename it represents.
@@ -9,19 +11,19 @@
      local s="$1" LC_ALL=C
      s="${s//\\/\\\\}"
      s="${s//\"/\\\"}"
-@@ -2195,9 +2195,8 @@
+@@ -2195,10 +2195,9 @@ uninstall_list_json_escape() {
          s="$escaped"
      fi
  
 -    printf '%s' "$s"
--}
--
 +    printf -v "$2" '%s' "$s"
-+}
+ }
  
+-
  # Read-only listing: surface each installed app's display name, bundle id,
  # the exact name `mo uninstall` accepts, and human-readable size. Reuses the
-@@ -2258,6 +2257,7 @@
+ # existing scanner so the output stays in lockstep with what the destructive
+@@ -2258,6 +2257,7 @@ uninstall_list_apps() {
          printf '['
          local first=1
          local app_data
@@ -29,7 +31,7 @@
          for app_data in "${apps_data[@]+"${apps_data[@]}"}"; do
              IFS='|' read -r _ app_path app_name bundle_id size _ _ <<< "$app_data"
              local cask=""
-@@ -2275,13 +2275,18 @@
+@@ -2275,13 +2275,18 @@ uninstall_list_apps() {
              else
                  printf ',\n'
              fi

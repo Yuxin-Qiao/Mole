@@ -5,8 +5,8 @@ uname -sm
 go version
 fixtures="$PWD/.github/audit-fixes"
 case "$TARGET_PLATFORM" in
-  mac) sha=a9fe903e9326037b74f69241251091418903ca56 ;;
-  linux) sha=1c156a385745bbeb292657f3d13c5d9938b4c1f6 ;;
+  mac) sha=afafcd2bba88769b827e0f2e1cea3ed01202cf83 ;;
+  linux) sha=0658f64d74eb9838d47a653127e179186fcda66b ;;
 esac
 git fetch --no-tags --depth=1 https://github.com/tw93/Mole.git "$sha"
 red=$(mktemp -d "$HOME/mole-red.XXXXXX")
@@ -41,4 +41,3 @@ if [[ "$TARGET_PLATFORM" == mac ]]; then
 fi
 (cd "$green" && go test ./cmd/analyze -run "$pattern" -count=3 -v)
 (cd "$green" && go test ./... && go vet ./...)
-

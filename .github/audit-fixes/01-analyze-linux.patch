@@ -1,18 +1,18 @@
 diff --git a/SYNC.md b/SYNC.md
-index 99a7dbee..a868d6b3 100644
+index 15e77306..8c061815 100644
 --- a/SYNC.md
 +++ b/SYNC.md
-@@ -188,7 +188,7 @@ The resize behavior in Mole CLI (macOS) #2340 is implemented in Mole CLI (Linux)
- | --- | --- | --- | --- |
+@@ -193,7 +193,7 @@ Mole CLI (Linux) and Mole CLI (macOS) verify the directory device and inode befo
  | `mo analyze` clears multi-selection on navigation/view switch and restricts Delete/Enter to visible rows | Mole CLI (macOS) `7bb20848` (#2302) | Implemented in source (`2a6da462`, PR #2365), not released | `cmd/analyze/update.go`; `TestGoBackClearsSelectionAndPreventsSilentChildDelete`, `TestSwitchToOverviewModeClearsSelection`, `TestLeavingLargeFilesClearsLargeMultiSelected`, `TestDeleteConfirmPrunesStaleSelectionAndRequiresVisibleTarget` (`cmd/analyze/selection_navigation_test.go`). Wrapped partial/audit views (`d84167c0`) remain pending. The listing-safety portion of Mole CLI (macOS) #2329 (55aa7776) clears parent and provisional cache rows on failed navigation. TestFailedDirectoryScanDropsStaleRows checks the directory and Top Files views. Both empty views show the wrapped scan failure reason. |
  | `mo history` reads `operations.log.1` before `operations.log` across 5 MB log rotations | Mole CLI (macOS) `5c2b5a74` (#2282) | Implemented in source (`5e6f758f`, PR #2367), not released | `bin/history.sh`; `history reads the rows the 5 MB rotation moved to operations.log.1` and `history names an unreadable operations.log.1 instead of skipping it` in `tests/history.bats`. |
+ | `mo analyze --json` and `mo status --json` write a JSON object on PTYs that do not answer color queries | Mole CLI (macOS) [#2377](https://github.com/tw93/Mole/pull/2377) | Implemented in source, unreleased | Both tests in `tests/tui_json_pty.bats` fail on the Bubble Tea v1 startup query and pass with v2 on Debian 12 aarch64. |
 -| Analyze keeps Home and `.gvfs`-filtered overview measurements separate from full directory totals | Mole CLI (macOS) PRs #2304 and #2371 | Implemented in source | `TestFilteredOverviewKeepsItsSizeAfterFullBrowse` and `TestFullHomeBrowseDoesNotUseFilteredCacheSnapshot` cover live browsing, warm directory caches, and the JSON overview on Debian 13 arm64. |
-+| Analyze keeps Home and `.gvfs`-filtered overview measurements separate from full directory totals | Mole CLI (macOS) PRs #2304 and #2371 | Implemented in source | `TestFilteredOverviewKeepsItsSizeAfterFullBrowse` and `TestFullHomeBrowseDoesNotUseFilteredCacheSnapshot` cover live browsing, warm directory caches, and the JSON overview on Debian 13 arm64. The full Home scan keeps User Cache as a normal subtree and reads the listing cache there. It needs file counts, large files and hardlink accounting. `TestHomeBrowseUsesFullScanDespiteOverviewSnapshot` is the local counterpart to the Mole CLI (macOS) change. Native verification pending. |
++| Analyze keeps Home and `.gvfs`-filtered overview measurements separate from full directory totals | Mole CLI (macOS) PRs #2304 and #2371 | Implemented in source | `TestFilteredOverviewKeepsItsSizeAfterFullBrowse` and `TestFullHomeBrowseDoesNotUseFilteredCacheSnapshot` cover live browsing, warm directory caches, and the JSON overview on Debian 13 arm64. Full Home scans now use the regular User Cache directory result, keeping file counts, hardlink attribution and Top Files. `TestHomeBrowseUsesFullScanDespiteOverviewSnapshot` covers live and JSON scans. |
  
  ## Analyze failed refreshes
  
 diff --git a/cmd/analyze/analyze_test.go b/cmd/analyze/analyze_test.go
-index 5fa071d4..ad2c1572 100644
+index fe6f69fb..eb74a44e 100644
 --- a/cmd/analyze/analyze_test.go
 +++ b/cmd/analyze/analyze_test.go
 @@ -2322,82 +2322,6 @@ func TestManualRefreshBypassesNestedSubdirCache(t *testing.T) {
@@ -99,10 +99,10 @@ index 5fa071d4..ad2c1572 100644
  	root := t.TempDir()
  	apps := filepath.Join(root, "apps")
 diff --git a/cmd/analyze/cache.go b/cmd/analyze/cache.go
-index 9ee7dece..bd8bc412 100644
+index 4bb14c1d..fa58d301 100644
 --- a/cmd/analyze/cache.go
 +++ b/cmd/analyze/cache.go
-@@ -41,7 +41,8 @@ import (
+@@ -42,7 +42,8 @@ import (
  // v14: directory entries containing shared file identities are not reused.
  // v15: filtered overview measurements and full directory totals stay separate.
  // v16: folded measurements record the file count as well as the size.
@@ -112,7 +112,7 @@ index 9ee7dece..bd8bc412 100644
  
  type overviewSizeSnapshot struct {
  	Size          int64     `json:"size"`
-@@ -180,26 +181,6 @@ func loadStoredOverviewMeasurement(path string) (int64, scanState, error) {
+@@ -183,26 +184,6 @@ func loadStoredOverviewMeasurement(path string) (int64, scanState, error) {
  	return snapshot.Size, snapshot.scanState(), err
  }
  
@@ -215,7 +215,7 @@ index 00000000..f68a2812
 +	}
 +}
 diff --git a/cmd/analyze/live_scan.go b/cmd/analyze/live_scan.go
-index 28d507cc..8cb0577d 100644
+index a1c746d7..d63d0578 100644
 --- a/cmd/analyze/live_scan.go
 +++ b/cmd/analyze/live_scan.go
 @@ -23,7 +23,6 @@ type liveScanTargetKind int
@@ -226,7 +226,7 @@ index 28d507cc..8cb0577d 100644
  )
  
  type liveScanTarget struct {
-@@ -199,9 +198,7 @@ func readLiveScanInitialEntries(root string, limiter *scanLimiter) (scanResult,
+@@ -203,9 +202,7 @@ func readLiveScanInitialEntries(root string, limiter *scanLimiter) (scanResult,
  			}
  
  			targetKind := liveScanTargetDirectory
@@ -237,7 +237,7 @@ index 28d507cc..8cb0577d 100644
  				targetKind = liveScanTargetFoldedDirectory
  			}
  
-@@ -468,12 +465,6 @@ func scanLiveTarget(ctx context.Context, target liveScanTarget, largeFileChan ch
+@@ -474,12 +471,6 @@ func scanLiveTarget(ctx context.Context, target liveScanTarget, largeFileChan ch
  	}
  
  	switch target.kind {
@@ -251,10 +251,10 @@ index 28d507cc..8cb0577d 100644
  		result := measureFoldedDirectory(ctx, target.path, limiter, dirsScanned)
  		if ctx.Err() != nil {
 diff --git a/cmd/analyze/scanner.go b/cmd/analyze/scanner.go
-index 605701d2..ed43572c 100644
+index ec9b8c42..bbdace45 100644
 --- a/cmd/analyze/scanner.go
 +++ b/cmd/analyze/scanner.go
-@@ -483,57 +483,9 @@ scanChildren:
+@@ -487,57 +487,9 @@ scanChildren:
  				continue
  			}
  
