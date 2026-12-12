@@ -1,5 +1,5 @@
 diff --git a/cmd/analyze/insights.go b/cmd/analyze/insights.go
-index f940ab42..192224c4 100644
+index f940ab42..16f2ae0e 100644
 --- a/cmd/analyze/insights.go
 +++ b/cmd/analyze/insights.go
 @@ -5,6 +5,7 @@ import (
@@ -18,18 +18,20 @@ index f940ab42..192224c4 100644
  
  	entries, err := os.ReadDir(dir)
  	if err != nil {
-@@ -180,6 +182,11 @@ func measureOldDownloads(ctx context.Context, dir string, daysOld int) (int64, e
- 				failures.record(err)
- 				total += size
- 			} else {
+@@ -169,6 +171,13 @@ func measureOldDownloads(ctx context.Context, dir string, daysOld int) (int64, e
+ 		}
+ 
+ 		if info.ModTime().Before(cutoff) {
++			if !entry.IsDir() {
 +				// Old Downloads counts each distinct inode once among loose files.
 +				_, attribution := countableFileSize("", info, &seen)
 +				if attribution == fileSizeDuplicate {
 +					continue
 +				}
- 				total += info.Size()
- 			}
- 		}
++			}
+ 			if entry.IsDir() {
+ 				child := filepath.Join(dir, entry.Name())
+ 				// du measures the filesystem of its own operand, so a share or
 diff --git a/cmd/analyze/old_downloads_hardlinks_test.go b/cmd/analyze/old_downloads_hardlinks_test.go
 new file mode 100644
 index 00000000..bd22af54

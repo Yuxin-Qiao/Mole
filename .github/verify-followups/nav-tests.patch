@@ -1,11 +1,9 @@
 diff --git a/cmd/analyze/rescan_failure_test.go b/cmd/analyze/rescan_failure_test.go
 new file mode 100644
-index 00000000..ff4f17a5
+index 00000000..60c9009f
 --- /dev/null
 +++ b/cmd/analyze/rescan_failure_test.go
-@@ -0,0 +1,132 @@
-+//go:build darwin
-+
+@@ -0,0 +1,130 @@
 +package main
 +
 +import (

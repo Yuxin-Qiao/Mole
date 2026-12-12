@@ -4,7 +4,7 @@ test "$(uname -m)" = "$EXPECTED_ARCH"
 uname -sm
 go version
 fixtures="$PWD/.github/verify-followups"
-git fetch https://github.com/tw93/Mole.git refs/pull/2380/head:refs/mole-review/2380
+git fetch --no-tags https://github.com/tw93/Mole.git refs/pull/2380/head:refs/mole-review/2380
 test "$(git rev-parse refs/mole-review/2380)" = 9adf97426acabddecf2e7541bdfe6e0b328d2699
 for item in nav trash links; do
   base=c1c38bfd
