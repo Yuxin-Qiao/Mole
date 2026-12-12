@@ -1,0 +1,1220 @@
+diff --git a/SYNC.md b/SYNC.md
+index aa51a945..d3910422 100644
+--- a/SYNC.md
++++ b/SYNC.md
+@@ -13,6 +13,10 @@ Each row names the source (branch, commit or entry), the Linux status (`Pending`
+ |---|---|---|---|
+ | Arguments after `--` reach Analyze and Uninstall as literal operands | Mole CLI (macOS), I-209 and `a09130e5` | Implemented in `mole` and `bin/uninstall.sh` | Both fixture regressions fail before the fix and pass after it on `594fa511`. The same changed files passed all 66 cases in `tests/uninstall.bats` on Debian 12 ARM64 from `64a8d700`. The ARM64 analyzer also found a file inside a literal `--debug` directory with global debugging on and off. |
+ 
++## Analyze Trash failure feedback
++
++The wrapped Trash failure and audit warning feedback from Mole CLI (macOS) tw93/Mole#2330 is implemented in Mole CLI (Linux) `cmd/analyze/view.go`. This supersedes the earlier pending note for that change. `TestDeleteFailurePartialAndAuditWarningRenderInViews` covers total failure, partial success and an audit log warning. [Linux verification](https://github.com/Yuxin-Qiao/Mole/actions/runs/48922422439)
++
+ ## Intentional differences
+ 
+ | Contract | Status | Reason |
+@@ -138,7 +142,7 @@ From a 2026-11-09 review of `main` and `windows` fixes against this branch. Each
+ | rbenv download cache, the legacy `~/.composer/cache` and six Expo caches | `main` `lib/clean/dev.sh` (`~/.rbenv/cache`, `~/.composer/cache`, `~/.expo/*-cache` and `expo-go`) | Implemented in source (`4481bbdb`), released in V0.8.0-linux | Same home paths on Linux; Expo's iOS simulator cache is Mac-only and left out. Not ported: `~/.vite/cache` and `~/.grafana/cache` (no known Linux writer), SwiftPM (its Linux path differs and is unverified on a real install), podman `storage/tmp` (layout unconfirmed) |
+ | `mo analyze` Esc clears a multi-selection before it clears the filter, leaves Top Files or goes back | `main` `295dc1d0` (tw93/Mole#2122) | Implemented in source, released in V0.8.0-linux | Same three footers read `Esc Clear` while items are selected. `TestEscClearsSelectionBeforeLeavingTopFiles` and `TestEscClearsSelectionBeforeFilterInDirectoryView` pass on the devbox with `go test ./...` and fail on the previous `update.go` (2026-11-27) |
+ | `mo analyze --json` overview `total_size` counts a row once when another measured row already holds it | `main` `7b8693b7` (tw93/Mole#2137) | Implemented in source, not released | Here the total added every insight row (Steam, Flatpak, the Hugging Face cache, Docker under `/var`) on top of Home, User Cache and `/var`. `overviewTotalSize` leaves out a row inside another measured row, except where that measurement skips it: Home leaves out `~/.cache`, and du leaves out foreign mounts, looked up under the real folder when the parent is a link. `TestOverviewJSONTotalCountsCoveredRowsOnce` and `TestOverviewJSONTotalKeepsAShareBelowALinkedHome` pass on the devbox with the whole `cmd/analyze` test binary (2026-11-28) |
+-| The Old Downloads (90d+) overview row never takes a whole-folder size from a cache | `main` `ae26d9da` (tw93/Mole#2128) | Implemented in source, not released | Same reuse here: browsing Downloads or the overview prefetch stored the whole folder, and the row then showed recent files too. The row is now always measured fresh and left out of the prefetch. `TestOldDownloadsOverviewIgnoresWholeDirectoryCache` and `TestOverviewPrefetchSkipsOldDownloads` pass on the devbox with the whole `cmd/analyze` test binary and fail there with the path check stubbed out (2026-11-28). Follow-up (2026-12-02, same change on `main`): the measured 90-day size had been stored under the whole-folder key the row skips, so every return to the overview walked Downloads again; it now has its own in-memory map, which deletions inside Downloads clear (`TestOldDownloadsSizeSurvivesReturnToOverview`) |
++| The Old Downloads (90d+) overview row never takes a whole-folder size from a cache | `main` `ae26d9da` (tw93/Mole#2128) | Implemented in source, not released | Same reuse here: browsing Downloads or the overview prefetch stored the whole folder, and the row then showed recent files too. The row is now always measured fresh and left out of the prefetch. `TestOldDownloadsOverviewIgnoresWholeDirectoryCache` and `TestOverviewPrefetchSkipsOldDownloads` pass on the devbox with the whole `cmd/analyze` test binary and fail there with the path check stubbed out (2026-11-28). Follow-up (2026-12-02, same change on `main`): the measured 90-day size had been stored under the whole-folder key the row skips, so every return to the overview walked Downloads again; it now has its own in-memory map, which deletions inside Downloads clear (`TestOldDownloadsSizeSurvivesReturnToOverview`). Mole CLI (macOS) #2332 (7cf82968) also sizes loose sparse files by allocated blocks. Mole CLI (Linux) uses getActualFileSize in measureOldDownloads. TestOldDownloadsOverviewCountsAllocatedBytesOfSparseFiles covers JSON and TUI measurement. |
+ | `mo purge --paths` names a default folder that exists and no listed folder covers | `main` `788ae17b` (tw93/Mole#2135) | Implemented in source, not released | With a config the defaults are not scanned; each existing default no listed folder equals or contains gets one grey line ending `, not in your config` under the list (maintainer 2026-11-28). `mo purge --paths names a default folder that exists and no listed folder covers` and `mo purge --paths adds no note while the folders are found automatically` in `tests/purge.bats`, 29 of 29 on the devbox with shellcheck clean |
+ | `bytes_to_human` prints `1.0MB` for 999,500 B and up and `1.00GB` for 999,950,000 B and up, not `1000KB` / `1000.0MB` | `main` `b90c7fe8` | Implemented in source, not released | The same check as `main` and as `logSizeText` here; the new case in `tests/delete.bats` fails on the previous function. |
+ 
+@@ -148,6 +152,10 @@ From a 2026-11-09 review of `main` and `windows` fixes against this branch. Each
+ | --- | --- | --- | --- |
+ | A generic `CACHEDIR.TAG` alone does not mark a folder cleanable | [Mole CLI (macOS) PR #2153](https://github.com/tw93/Mole/pull/2153), checked at `8bed5509` | Implemented in Mole CLI (Linux) source in this change. Release pending. | `isCleanableDir` retains build-directory names and Cargo and SwiftPM tags. The backup-tag regression fails at `5727040` and passes with this change. The full Analyze package and JSON comparison passed on Debian arm64. |
+ 
++## Old Downloads hardlink accounting
++
++Mole CLI (Linux) counts visible, aged hardlinks directly in Downloads once per inode in `cmd/analyze/insights.go`. Mole CLI (macOS) has the same accounting contract. `TestOldDownloadsCountsHardlinksOnce` compares the directory listing with the overview scan used by both the TUI and JSON. [Linux verification](https://github.com/Yuxin-Qiao/Mole/actions/runs/48922422439)
++
+ ## Status Trash accounting
+ 
+ | Contract | Source | Status | Verification |
+@@ -159,6 +167,7 @@ From a 2026-11-09 review of `main` and `windows` fixes against this branch. Each
+ | Contract | Source | Status | Verification |
+ | --- | --- | --- | --- |
+ | Analyze never caches subtrees holding shared hardlinked files (cache schema 14) | Mole CLI (macOS) `e20f61f6` (#2224) | Implemented in source | `fileSizeAttribution` + `hasSharedFiles` in `cmd/analyze/{cache,model,live_scan,scanner}.go`; `TestDirectoryJSONDeduplicatesHardlinksAcrossRepeatedScans`. |
++| Directory scans count files inside folded directories in `total_files` | Mole CLI (macOS) `8394de6c` (#2331) | Implemented in source | Keep GNU du for allocated bytes and count eligible names in the same folded subtree. `TestFoldedDirectoryFileCountKeepsDUSize` covers JSON and the live scanner, including hard links and snapshot exclusions. Directory cache schema 16. |
+ | Flatpak/Snap app-cache sweeps keep `coursier` and `pdm` | Mole CLI (macOS) `0a15b40a` (#2234), `423ccaea` (#2237) | Implemented in source | `mole_app_cache_name_kind` keeps `coursier` and `pdm`; `tests/delete.bats`. |
+ | `mo purge` ignores top-level `.vite`, `.vite-temp`, `.vitest-cache` inside `node_modules` | Mole CLI (macOS) `6ed84009` (#2197) | Implemented in source | `mole_purge_node_modules_kept` in `lib/purge/scan.sh`; `tests/purge.bats`. |
+ | Subtle UI gray uses ANSI faint (`\033[0;2m`) and Analyze reserves trailing hint space on 90-121 col terminals | Mole CLI (macOS) `3cb437b7` (#2218), `2dc31d04` | Implemented in source | `lib/core/base.sh`, `cmd/analyze/{constants,view}.go`; `TestDirectoryViewShowsHintsOnMediumWidth`. |
+@@ -169,7 +178,11 @@ From a 2026-11-09 review of `main` and `windows` fixes against this branch. Each
+ 
+ | Contract | Source | Status | Verification |
+ | --- | --- | --- | --- |
+-| `mo analyze` clears multi-selection on navigation/view switch and restricts Delete/Enter to visible rows | Mole CLI (macOS) `7bb20848` (#2302) | Implemented in source (`2a6da462`, PR #2365), not released | `cmd/analyze/update.go`; `TestGoBackClearsSelectionAndPreventsSilentChildDelete`, `TestSwitchToOverviewModeClearsSelection`, `TestLeavingLargeFilesClearsLargeMultiSelected`, `TestDeleteConfirmPrunesStaleSelectionAndRequiresVisibleTarget` (`cmd/analyze/selection_navigation_test.go`). Note: `55aa7776` (failed scan) and `d84167c0` (wrapped partial/audit views) remain pending. |
++| `mo analyze` clears multi-selection on navigation/view switch and restricts Delete/Enter to visible rows | Mole CLI (macOS) `7bb20848` (#2302) | Implemented in source (`2a6da462`, PR #2365), not released | `cmd/analyze/update.go`; `TestGoBackClearsSelectionAndPreventsSilentChildDelete`, `TestSwitchToOverviewModeClearsSelection`, `TestLeavingLargeFilesClearsLargeMultiSelected`, `TestDeleteConfirmPrunesStaleSelectionAndRequiresVisibleTarget` (`cmd/analyze/selection_navigation_test.go`). Wrapped partial/audit views (`d84167c0`) remain pending. The listing-safety portion of Mole CLI (macOS) #2329 (55aa7776) clears parent and provisional cache rows on failed navigation. TestFailedDirectoryScanDropsStaleRows checks the directory and Top Files views. Both empty views show the wrapped scan failure reason. |
+ | `mo history` reads `operations.log.1` before `operations.log` across 5 MB log rotations | Mole CLI (macOS) `5c2b5a74` (#2282) | Implemented in source (`5e6f758f`, PR #2367), not released | `bin/history.sh`; `history reads the rows the 5 MB rotation moved to operations.log.1` and `history names an unreadable operations.log.1 instead of skipping it` in `tests/history.bats`. |
+ | `mo analyze --json` and `mo status --json` write a JSON object on PTYs that do not answer color queries | Mole CLI (macOS) [#2377](https://github.com/tw93/Mole/pull/2377) | Implemented in source, unreleased | Both tests in `tests/tui_json_pty.bats` fail on the Bubble Tea v1 startup query and pass with v2 on Debian 12 aarch64. |
+ | Analyze keeps Home and `.gvfs`-filtered overview measurements separate from full directory totals | Mole CLI (macOS) PRs #2304 and #2371 | Implemented in source | `TestFilteredOverviewKeepsItsSizeAfterFullBrowse` and `TestFullHomeBrowseDoesNotUseFilteredCacheSnapshot` cover live browsing, warm directory caches, and the JSON overview on Debian 13 arm64. |
++
++## Analyze failed refreshes
++
++The Mole CLI (macOS) fix in tw93/Mole#2340 also applies to Mole CLI (Linux). Implemented in `cmd/analyze/update.go`. `TestFailedRescanInvalidatesListing` covers manual and post-Trash refreshes in both directory views. [Linux verification](https://github.com/Yuxin-Qiao/Mole/actions/runs/48922422439)
+diff --git a/cmd/analyze/analyze_test.go b/cmd/analyze/analyze_test.go
+index be15cb8b..50516989 100644
+--- a/cmd/analyze/analyze_test.go
++++ b/cmd/analyze/analyze_test.go
+@@ -3519,6 +3519,151 @@ func TestDeleteProgressPartialFailureRemovesSucceededPathsAndRefreshes(t *testin
+ 	}
+ }
+ 
++func TestDeleteFailurePartialAndAuditWarningRenderInViews(t *testing.T) {
++	// A complete post-delete rescan stores an overview size; keep it out of the
++	// caller's analyzer cache.
++	t.Setenv("HOME", t.TempDir())
++	resetOverviewSnapshotForTest()
++	t.Cleanup(resetOverviewSnapshotForTest)
++
++	const longPath = "/Users/example/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw"
++	newDirModel := func(showLarge bool, entryCount int) (model, string, string) {
++		var filesScanned, dirsScanned, bytesScanned int64
++		var currentPath atomic.Value
++		parent := t.TempDir()
++		removed := filepath.Join(parent, "removed")
++		failed := filepath.Join(parent, "failed")
++		entries := []dirEntry{{Name: "removed", Path: removed, Size: 10}, {Name: "failed", Path: failed, Size: 20}}
++		for i := len(entries); i < entryCount; i++ {
++			name := fmt.Sprintf("item-%02d", i)
++			entries = append(entries, dirEntry{Name: name, Path: filepath.Join(parent, name), Size: int64(100 + i)})
++		}
++		var total int64
++		for _, e := range entries {
++			total += e.Size
++		}
++		m := model{
++			width:              80,
++			height:             24,
++			path:               parent,
++			showLargeFiles:     showLarge,
++			entries:            slices.Clone(entries),
++			entriesAll:         slices.Clone(entries),
++			largeFiles:         []fileEntry{{Name: "removed", Path: removed, Size: 10}, {Name: "failed", Path: failed, Size: 20}},
++			largeFilesAll:      []fileEntry{{Name: "removed", Path: removed, Size: 10}, {Name: "failed", Path: failed, Size: 20}},
++			totalSize:          total,
++			deleting:           true,
++			filesScanned:       &filesScanned,
++			dirsScanned:        &dirsScanned,
++			bytesScanned:       &bytesScanned,
++			currentPath:        &currentPath,
++			cache:              map[string]historyEntry{parent: {}},
++			multiSelected:      map[string]bool{},
++			largeMultiSelected: map[string]bool{},
++		}
++		t.Cleanup(func() { m.cancelBackgroundCacheWrites(nil) })
++		return m, removed, failed
++	}
++	finishRescan := func(t *testing.T, m model, entries []dirEntry, large []fileEntry) model {
++		t.Helper()
++		var total int64
++		for _, e := range entries {
++			total += e.Size
++		}
++		updated, _ := m.Update(scanResultMsg{
++			id:     m.liveScanID,
++			path:   m.path,
++			result: scanResult{Entries: entries, LargeFiles: large, TotalSize: total, State: scanComplete},
++		})
++		got := updated.(model)
++		got.cancelBackgroundCacheWrites(nil)
++		return got
++	}
++	// What the Bubble Tea renderer can show: it clips each line at the
++	// terminal width and drops lines from the top beyond its height.
++	assertOnScreen := func(t *testing.T, m model, want ...string) {
++		t.Helper()
++		view := m.View().Content
++		lines := strings.Split(view, "\n")
++		if len(lines) > m.height {
++			t.Fatalf("view has %d lines for a %d-line terminal, so the header scrolls off:\n%s", len(lines), m.height, view)
++		}
++		if !strings.Contains(view, "Analyze Disk") {
++			t.Fatalf("header is not on screen:\n%s", view)
++		}
++		var visible strings.Builder
++		for _, line := range lines {
++			if w := ansi.StringWidth(line); w > m.width {
++				t.Fatalf("line is %d cells wide in a %d-cell terminal and will be clipped: %q", w, m.width, ansi.Strip(line))
++			}
++			visible.WriteString(ansi.Strip(line))
++		}
++		squash := func(s string) string { return strings.Join(strings.Fields(s), "") }
++		screen := squash(visible.String())
++		for _, text := range want {
++			if !strings.Contains(screen, squash(text)) {
++				t.Fatalf("%q is not visible at %dx%d:\n%s", text, m.width, m.height, view)
++			}
++		}
++	}
++
++	t.Run("total refusal shows the reason and keeps the selected last row visible", func(t *testing.T) {
++		m, _, _ := newDirModel(false, 40)
++		m.selected = len(m.entries) - 1
++		m.clampEntrySelection()
++		last := m.entries[m.selected].Name
++		updated, _ := m.Update(deleteProgressMsg{
++			done:  true,
++			err:   fmt.Errorf("protected path cannot be deleted: %s", longPath),
++			count: 0,
++		})
++		assertOnScreen(t, updated.(model), "Failed to move to Trash: protected path cannot be deleted: "+longPath, last)
++	})
++
++	t.Run("partial failure and log warning survive the rescan of a full list", func(t *testing.T) {
++		m, removed, _ := newDirModel(false, 40)
++		m.selected = len(m.entries) - 1
++		m.clampEntrySelection()
++		last := m.entries[m.selected].Name
++		updated, _ := m.Update(deleteProgressMsg{
++			done:         true,
++			err:          fmt.Errorf("protected path cannot be deleted: %s", longPath),
++			count:        1,
++			removedPaths: []string{removed},
++			logWarning:   "could not update operations log",
++		})
++		got := updated.(model)
++		remaining := slices.DeleteFunc(slices.Clone(got.entriesAll), func(e dirEntry) bool { return e.Path == removed })
++		got = finishRescan(t, got, remaining, nil)
++		assertOnScreen(t, got,
++			"Moved 1 items to Trash, some failed: protected path cannot be deleted: "+longPath,
++			"could not update operations log",
++			last)
++	})
++
++	t.Run("log warning shows in Top Files and clears on navigation", func(t *testing.T) {
++		m, removed, failed := newDirModel(true, 2)
++		m.history = []historyEntry{{Path: filepath.Dir(m.path), Entries: []dirEntry{{Name: "p", Path: m.path, Size: 30, IsDir: true}}}}
++		updated, _ := m.Update(deleteProgressMsg{
++			done:         true,
++			count:        1,
++			removedPaths: []string{removed},
++			logWarning:   "could not update operations log",
++		})
++		got := finishRescan(t, updated.(model),
++			[]dirEntry{{Name: "failed", Path: failed, Size: 20}},
++			[]fileEntry{{Name: "failed", Path: failed, Size: 20}})
++		assertOnScreen(t, got, "could not update operations log")
++
++		got.showLargeFiles = false
++		updated, _ = got.goBack()
++		got = updated.(model)
++		if strings.Contains(got.View().Content, "could not update operations log") {
++			t.Fatalf("expected the notice to clear on goBack, got:\n%s", got.View().Content)
++		}
++	})
++}
++
+ func TestPathIsWithinHandlesFilesystemRoot(t *testing.T) {
+ 	cases := []struct {
+ 		path, root string
+diff --git a/cmd/analyze/cache.go b/cmd/analyze/cache.go
+index 37dcffd1..9ee7dece 100644
+--- a/cmd/analyze/cache.go
++++ b/cmd/analyze/cache.go
+@@ -40,7 +40,8 @@ import (
+ // v13: Home totals count a file hard-linked across its children once.
+ // v14: directory entries containing shared file identities are not reused.
+ // v15: filtered overview measurements and full directory totals stay separate.
+-const cacheSchemaVersion = 15
++// v16: folded measurements record the file count as well as the size.
++const cacheSchemaVersion = 16
+ 
+ type overviewSizeSnapshot struct {
+ 	Size          int64     `json:"size"`
+diff --git a/cmd/analyze/insights.go b/cmd/analyze/insights.go
+index f940ab42..ea5fda4f 100644
+--- a/cmd/analyze/insights.go
++++ b/cmd/analyze/insights.go
+@@ -5,6 +5,7 @@ import (
+ 	"os"
+ 	"path/filepath"
+ 	"strings"
++	"sync"
+ 	"syscall"
+ 	"time"
+ )
+@@ -146,6 +147,7 @@ func measureOldDownloads(ctx context.Context, dir string, daysOld int) (int64, e
+ 	var failures scanFailures
+ 	cutoff := time.Now().AddDate(0, 0, -daysOld)
+ 	var total int64
++	var seen sync.Map
+ 
+ 	entries, err := os.ReadDir(dir)
+ 	if err != nil {
+@@ -169,6 +171,13 @@ func measureOldDownloads(ctx context.Context, dir string, daysOld int) (int64, e
+ 		}
+ 
+ 		if info.ModTime().Before(cutoff) {
++			if !entry.IsDir() {
++				// Old Downloads counts each distinct inode once among loose files.
++				_, attribution := countableFileSize("", info, &seen)
++				if attribution == fileSizeDuplicate {
++					continue
++				}
++			}
+ 			if entry.IsDir() {
+ 				child := filepath.Join(dir, entry.Name())
+ 				// du measures the filesystem of its own operand, so a share or
+@@ -180,7 +189,7 @@ func measureOldDownloads(ctx context.Context, dir string, daysOld int) (int64, e
+ 				failures.record(err)
+ 				total += size
+ 			} else {
+-				total += info.Size()
++				total += getActualFileSize("", info)
+ 			}
+ 		}
+ 	}
+diff --git a/cmd/analyze/json_test.go b/cmd/analyze/json_test.go
+index 429bd681..4c5b30f3 100644
+--- a/cmd/analyze/json_test.go
++++ b/cmd/analyze/json_test.go
+@@ -1,9 +1,11 @@
+ package main
+ 
+ import (
++	"context"
+ 	"fmt"
+ 	"os"
+ 	"path/filepath"
++	"sync/atomic"
+ 	"testing"
+ 	"time"
+ )
+@@ -178,3 +180,48 @@ func TestOverviewJSONTotalKeepsAShareBelowALinkedHome(t *testing.T) {
+ 		t.Fatalf("expected Home plus the share du left out, total 330, got %d", got)
+ 	}
+ }
++
++func TestFoldedDirectoryFileCountKeepsDUSize(t *testing.T) {
++	t.Setenv("HOME", t.TempDir())
++	root := t.TempDir()
++	folded := filepath.Join(root, "node_modules")
++	for _, subdir := range []string{"nested", ".snapshots"} {
++		if err := os.MkdirAll(filepath.Join(folded, subdir), 0o755); err != nil {
++			t.Fatal(err)
++		}
++	}
++	original := filepath.Join(folded, "ordinary")
++	for _, path := range []string{
++		original, filepath.Join(folded, "nested", "child"), filepath.Join(folded, ".snapshots", "excluded"),
++	} {
++		if err := os.WriteFile(path, []byte("sample"), 0o644); err != nil {
++			t.Fatal(err)
++		}
++	}
++	if err := os.Link(original, filepath.Join(folded, "hardlink")); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.Symlink(original, filepath.Join(folded, "symlink")); err != nil {
++		t.Fatal(err)
++	}
++	beginScanMounts(root)
++	wantSize, err := getDirectorySizeFromDu(context.Background(), folded)
++	if err != nil {
++		t.Fatal(err)
++	}
++	got := performScanForJSON(root, false)
++	if got.TotalFiles != 3 || got.TotalSize != wantSize || got.ScanStatus != scanComplete {
++		t.Fatalf("JSON files=%d size=%d state=%v, want 3 files, %d B and complete", got.TotalFiles, got.TotalSize, got.ScanStatus, wantSize)
++	}
++
++	var files, dirs, bytes int64
++	var current atomic.Value
++	current.Store("")
++	live, err := scanLiveTarget(context.Background(),
++		liveScanTarget{kind: liveScanTargetFoldedDirectory, path: folded}, nil,
++		newScanLimiter(1), &files, &dirs, &bytes, &current, scanCacheBypass, nil)
++	if err != nil || live.TotalFiles != 3 || live.TotalSize != wantSize || live.State != scanComplete {
++		t.Fatalf("live files=%d size=%d state=%v err=%v, want 3 files, %d B and complete",
++			live.TotalFiles, live.TotalSize, live.State, err, wantSize)
++	}
++}
+diff --git a/cmd/analyze/live_scan.go b/cmd/analyze/live_scan.go
+index 560a4ded..c6d54827 100644
+--- a/cmd/analyze/live_scan.go
++++ b/cmd/analyze/live_scan.go
+@@ -475,19 +475,11 @@ func scanLiveTarget(ctx context.Context, target liveScanTarget, largeFileChan ch
+ 			}
+ 		}
+ 	case liveScanTargetFoldedDirectory:
+-		size, err := getDirectorySizeFromDuWithLimiter(ctx, target.path, limiter)
++		result := measureFoldedDirectory(ctx, target.path, limiter, dirsScanned)
+ 		if ctx.Err() != nil {
+ 			return scanResult{}, ctx.Err()
+ 		}
+-		if size <= 0 && err != nil {
+-			size, err = calculateDirSizeFastWithLimiter(ctx, target.path, limiter, filesScanned, dirsScanned, bytesScanned, currentPath)
+-		} else {
+-			atomic.AddInt64(bytesScanned, size)
+-		}
+-		if ctx.Err() != nil {
+-			return scanResult{}, ctx.Err()
+-		}
+-		return scanResult{TotalSize: size, State: measurementState(size, err), transientFailure: isTransientFailure(err)}, nil
++		return result, nil
+ 	}
+ 
+ 	if err := ctx.Err(); err != nil {
+diff --git a/cmd/analyze/model.go b/cmd/analyze/model.go
+index 9adffe5a..9326ff33 100644
+--- a/cmd/analyze/model.go
++++ b/cmd/analyze/model.go
+@@ -237,6 +237,7 @@ type model struct {
+ 	selected             int
+ 	offset               int
+ 	status               string
++	scanErr              string
+ 	totalSize            int64
+ 	scanning             bool
+ 	spinner              int
+@@ -251,6 +252,7 @@ type model struct {
+ 	deleteTarget         *dirEntry
+ 	deleting             bool
+ 	deleteCount          *int64
++	deleteNotice         string
+ 	cache                map[string]historyEntry
+ 	largeSelected        int
+ 	largeOffset          int
+@@ -407,7 +409,7 @@ func (m *model) moveEntrySelection(delta int) {
+ 	m.noteLiveCursorMove()
+ 	m.selected = next
+ 	if !m.inOverviewMode() {
+-		m.offset = adjustScrollOffset(m.offset, m.selected, len(m.entries), calculateViewport(m.height, false))
++		m.offset = adjustScrollOffset(m.offset, m.selected, len(m.entries), m.listViewport(false))
+ 	}
+ }
+ 
+@@ -427,7 +429,7 @@ func (m *model) clampEntrySelection() {
+ 		m.offset = 0
+ 		return
+ 	}
+-	m.offset = adjustScrollOffset(m.offset, m.selected, len(m.entries), calculateViewport(m.height, false))
++	m.offset = adjustScrollOffset(m.offset, m.selected, len(m.entries), m.listViewport(false))
+ }
+ 
+ func (m *model) clampLargeSelection() {
+@@ -442,7 +444,7 @@ func (m *model) clampLargeSelection() {
+ 	if m.largeSelected < 0 {
+ 		m.largeSelected = 0
+ 	}
+-	m.largeOffset = adjustScrollOffset(m.largeOffset, m.largeSelected, len(m.largeFiles), calculateViewport(m.height, true))
++	m.largeOffset = adjustScrollOffset(m.largeOffset, m.largeSelected, len(m.largeFiles), m.listViewport(true))
+ }
+ 
+ // selectedPathSizes returns the sizes the view showed for paths, which is
+diff --git a/cmd/analyze/old_downloads_cache_test.go b/cmd/analyze/old_downloads_cache_test.go
+index 4185c3cf..97cb0ea6 100644
+--- a/cmd/analyze/old_downloads_cache_test.go
++++ b/cmd/analyze/old_downloads_cache_test.go
+@@ -5,12 +5,67 @@ import (
+ 	"os"
+ 	"path/filepath"
+ 	"slices"
++	"syscall"
+ 	"testing"
+ 	"time"
+ 
+ 	tea "charm.land/bubbletea/v2"
+ )
+ 
++func TestOldDownloadsOverviewCountsAllocatedBytesOfSparseFiles(t *testing.T) {
++	home := t.TempDir()
++	t.Setenv("HOME", home)
++	downloads := filepath.Join(home, "Downloads")
++	if err := os.Mkdir(downloads, 0o755); err != nil {
++		t.Fatal(err)
++	}
++
++	sparse := filepath.Join(downloads, "partial.iso")
++	if err := os.WriteFile(sparse, make([]byte, 4096), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	const logical = 64 << 20
++	if err := os.Truncate(sparse, logical); err != nil {
++		t.Fatal(err)
++	}
++	var stat syscall.Stat_t
++	if err := syscall.Stat(sparse, &stat); err != nil {
++		t.Fatal(err)
++	}
++	allocated := stat.Blocks * 512
++	if allocated <= 0 || allocated >= logical {
++		t.Skipf("file system did not keep the fixture sparse: %d of %d bytes allocated", allocated, logical)
++	}
++	t.Logf("sparse file uses %d allocated bytes for %d logical bytes", allocated, logical)
++
++	ordinary := filepath.Join(downloads, "old.txt")
++	const text = "old download"
++	if err := os.WriteFile(ordinary, []byte(text), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	oldTime := time.Now().AddDate(0, 0, -100)
++	for _, path := range []string{sparse, ordinary} {
++		if err := os.Chtimes(path, oldTime, oldTime); err != nil {
++			t.Fatal(err)
++		}
++	}
++	want := allocated + int64(len(text))
++	insights := []dirEntry{{Name: "Old Downloads (90d+)", Path: downloads, IsDir: true, Size: -1}}
++	t.Run("JSON", func(t *testing.T) {
++		result := performOverviewScanForJSONWithEntries("/", insights, insights)
++		if len(result.Entries) != 1 || result.Entries[0].Size != want || result.Entries[0].ScanStatus != scanComplete {
++			t.Fatalf("JSON Old Downloads row = %+v, want %d bytes (complete)", result.Entries, want)
++		}
++	})
++	t.Run("TUI", func(t *testing.T) {
++		cmd := scanOverviewPathCmd(downloads, 0, newScanPublication(context.Background(), nil))
++		measured := cmd().(overviewSizeMsg)
++		if measured.Err != nil || measured.Size != want {
++			t.Fatalf("TUI Old Downloads size = %d bytes, %v, want %d bytes", measured.Size, measured.Err, want)
++		}
++	})
++}
++
+ func TestOldDownloadsOverviewIgnoresWholeDirectoryCache(t *testing.T) {
+ 	home := t.TempDir()
+ 	t.Setenv("HOME", home)
+diff --git a/cmd/analyze/old_downloads_hardlinks_test.go b/cmd/analyze/old_downloads_hardlinks_test.go
+new file mode 100644
+index 00000000..bd22af54
+--- /dev/null
++++ b/cmd/analyze/old_downloads_hardlinks_test.go
+@@ -0,0 +1,71 @@
++package main
++
++import (
++	"context"
++	"os"
++	"path/filepath"
++	"testing"
++	"time"
++)
++
++func TestOldDownloadsCountsHardlinksOnce(t *testing.T) {
++	for _, mode := range []string{"independent", "hardlinks", "hiddenfirst", "recent"} {
++		t.Run(mode, func(t *testing.T) {
++			home := t.TempDir()
++			t.Setenv("HOME", home)
++			t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
++			resetOverviewSnapshotForTest()
++			t.Cleanup(resetOverviewSnapshotForTest)
++			dir := filepath.Join(home, "Downloads")
++			must := func(err error) {
++				t.Helper()
++				if err != nil {
++					t.Fatal(err)
++				}
++			}
++			must(os.Mkdir(dir, 0700))
++			first := filepath.Join(dir, "first")
++			second := filepath.Join(dir, "second")
++			const unit = 1048576
++			old := time.Now().AddDate(0, 0, -100)
++			must(os.WriteFile(first, make([]byte, unit), 0600))
++			must(os.Chtimes(first, old, old))
++			expected := int64(unit)
++			switch mode {
++			case "independent", "recent":
++				must(os.WriteFile(second, make([]byte, unit), 0600))
++				if mode == "independent" {
++					must(os.Chtimes(second, old, old))
++					expected += unit
++				}
++			case "hardlinks":
++				must(os.Link(first, second))
++			case "hiddenfirst":
++				must(os.Link(first, filepath.Join(dir, ".alias")))
++			}
++			var rows []dirEntry
++			for _, e := range createInsightEntries() {
++				if e.Path == dir {
++					rows = append(rows, e)
++				}
++			}
++			if len(rows) != 1 {
++				t.Fatal("missing insight row")
++			}
++			j := performOverviewScanForJSONWithEntries("/", rows, rows)
++			if len(j.Entries) != 1 || j.ScanStatus != scanComplete {
++				t.Fatal(j)
++			}
++			m := scanOverviewPathCmd(dir, 0, newScanPublication(context.Background(), nil))().(overviewSizeMsg)
++			must(m.Err)
++			all := performDirectoryScanForJSON(dir)
++			t.Logf("expected=%d JSON=%d TUI=%d folder=%d files=%d", expected, j.Entries[0].Size, m.Size, all.TotalSize, all.TotalFiles)
++			if j.Entries[0].Size != expected || m.Size != expected {
++				t.Errorf("wrong Old Downloads total")
++			}
++			if mode == "hardlinks" && (all.TotalSize != unit || all.TotalFiles != 2) {
++				t.Error("unexpected folder reference")
++			}
++		})
++	}
++}
+diff --git a/cmd/analyze/rescan_failure_test.go b/cmd/analyze/rescan_failure_test.go
+new file mode 100644
+index 00000000..2faa52c4
+--- /dev/null
++++ b/cmd/analyze/rescan_failure_test.go
+@@ -0,0 +1,130 @@
++package main
++
++import (
++	"os"
++	"path/filepath"
++	"strings"
++	"sync/atomic"
++	"testing"
++
++	tea "charm.land/bubbletea/v2"
++)
++
++func extractLiveScanStartMsg(t *testing.T, cmd tea.Cmd) liveScanStartMsg {
++	t.Helper()
++	if cmd == nil {
++		t.Fatal("expected non-nil scan command")
++	}
++	msg := cmd()
++	if start, ok := msg.(liveScanStartMsg); ok {
++		return start
++	}
++	if batch, ok := msg.(tea.BatchMsg); ok {
++		for _, sub := range batch {
++			if sub == nil {
++				continue
++			}
++			if start, ok := sub().(liveScanStartMsg); ok {
++				return start
++			}
++		}
++	}
++	t.Fatalf("expected liveScanStartMsg from command, got %T", msg)
++	return liveScanStartMsg{}
++}
++
++func newPopulatedDirModel(dir string) model {
++	var files, dirs, bytes int64
++	var current atomic.Value
++	current.Store("")
++
++	stalePath := filepath.Join(dir, "stale.bin")
++	siblingPath := filepath.Join(dir, "sibling.bin")
++	entries := []dirEntry{
++		{Name: "stale.bin", Path: stalePath, Size: 2048},
++		{Name: "sibling.bin", Path: siblingPath, Size: 1024},
++	}
++	large := []fileEntry{
++		{Name: "stale.bin", Path: stalePath, Size: 2048},
++	}
++
++	return model{
++		path:               dir,
++		width:              100,
++		height:             24,
++		entries:            entries,
++		entriesAll:         entries,
++		largeFiles:         large,
++		largeFilesAll:      large,
++		totalSize:          3072,
++		totalFiles:         2,
++		scanState:          scanComplete,
++		filesScanned:       &files,
++		dirsScanned:        &dirs,
++		bytesScanned:       &bytes,
++		currentPath:        &current,
++		multiSelected:      make(map[string]bool),
++		largeMultiSelected: make(map[string]bool),
++		cache: map[string]historyEntry{
++			dir: {
++				Path:       dir,
++				Entries:    entries,
++				LargeFiles: large,
++				TotalSize:  3072,
++				TotalFiles: 2,
++				State:      scanComplete,
++			},
++		},
++	}
++}
++
++func TestFailedRescanInvalidatesListing(t *testing.T) {
++	for _, route := range []string{"r", "R", "post-delete"} {
++		t.Run(route, func(t *testing.T) {
++			home := t.TempDir()
++			t.Setenv("HOME", home)
++			t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
++			dir := filepath.Join(home, "target")
++			if err := os.Mkdir(dir, 0700); err != nil {
++				t.Fatal(err)
++			}
++			for _, name := range []string{"stale.bin", "sibling.bin"} {
++				if err := os.WriteFile(filepath.Join(dir, name), []byte("sample"), 0600); err != nil {
++					t.Fatal(err)
++				}
++			}
++			m := newPopulatedDirModel(dir)
++			m.tickRunning = true
++			if err := os.Rename(dir, dir+"-moved"); err != nil {
++				t.Fatal(err)
++			}
++			var next tea.Model
++			var cmd tea.Cmd
++			if route == "post-delete" {
++				next, cmd = m.Update(deleteProgressMsg{done: true, count: 1, removedPaths: []string{filepath.Join(dir, "stale.bin")}})
++			} else {
++				next, cmd = m.Update(tea.KeyPressMsg{Code: rune(route[0]), Text: route})
++			}
++			start := extractLiveScanStartMsg(t, cmd)
++			if !os.IsNotExist(start.err) {
++				t.Fatalf("unexpected scan failure %v", start.err)
++			}
++			next, _ = next.(model).Update(start)
++			m = next.(model)
++			_, cached := m.cache[dir]
++			for _, large := range []bool{false, true} {
++				view := m
++				view.showLargeFiles = large
++				screen := view.View().Content
++				shown := strings.Contains(screen, "Scan failed:")
++				stale := strings.Contains(screen, "stale.bin") || strings.Contains(screen, "sibling.bin")
++				next, _ = view.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
++				after := next.(model)
++				t.Logf("large=%v scanErrorVisible=%v staleRow=%v cached=%v confirm=%v", large, shown, stale, cached, after.deleteConfirm)
++				if !shown || stale || cached || after.deleteConfirm || after.deleteTarget != nil {
++					t.Error("failed scan left inconsistent view")
++				}
++			}
++		})
++	}
++}
+diff --git a/cmd/analyze/scanner.go b/cmd/analyze/scanner.go
+index 960a6a06..605701d2 100644
+--- a/cmd/analyze/scanner.go
++++ b/cmd/analyze/scanner.go
+@@ -258,12 +258,60 @@ func acquireScanPermit(ctx context.Context, sem chan struct{}) error {
+ 	}
+ }
+ 
+-func getDirectorySizeFromDuWithLimiter(ctx context.Context, path string, limiter *scanLimiter) (int64, error) {
++// Keep du's allocated-byte result and count file names separately. A byte-only
++// probe cannot distinguish a hard link, a symlink, and an ordinary file.
++func measureFoldedDirectory(ctx context.Context, path string, limiter *scanLimiter, dirsScanned *int64) scanResult {
+ 	if err := acquireScanPermit(ctx, limiter.duSem); err != nil {
+-		return 0, err
++		return scanResult{State: scanUnavailable, transientFailure: true}
+ 	}
+ 	defer func() { <-limiter.duSem }()
+-	return getDirectorySizeFromDu(ctx, path)
++
++	size, sizeErr := getDirectorySizeFromDu(ctx, path)
++	if size == 0 && sizeErr != nil && ctx.Err() == nil {
++		var fallbackFiles, fallbackBytes int64
++		size, sizeErr = calculateDirSizeFastWithLimiter(ctx, path, limiter, &fallbackFiles, dirsScanned, &fallbackBytes, nil)
++	}
++
++	ctx, cancel := context.WithTimeout(ctx, duTimeout)
++	defer cancel()
++	var files int64
++	var countFailures scanFailures
++	err := filepath.WalkDir(path, func(entryPath string, entry fs.DirEntry, err error) error {
++		if ctx.Err() != nil {
++			return ctx.Err()
++		}
++		if err != nil {
++			countFailures.record(err)
++			return nil
++		}
++		if entryPath == path {
++			return nil
++		}
++		if entry.Name() == snapshotDirName {
++			if entry.IsDir() {
++				return filepath.SkipDir
++			}
++			return nil
++		}
++		if entry.IsDir() {
++			if isForeignMountPath(entryPath) {
++				return filepath.SkipDir
++			}
++		} else if entry.Type()&fs.ModeSymlink == 0 {
++			files++
++		}
++		return nil
++	})
++	countFailures.record(err)
++	countErr := countFailures.err()
++	state := measurementState(size, sizeErr)
++	if countErr != nil && state == scanComplete {
++		state = scanPartial
++	}
++	return scanResult{
++		TotalSize: size, TotalFiles: files, State: state,
++		transientFailure: isTransientFailure(sizeErr) || isTransientFailure(countErr),
++	}
+ }
+ 
+ func scanPathConcurrent(ctx context.Context, root string, filesScanned, dirsScanned, bytesScanned *int64, currentPath *atomic.Value) (scanResult, error) {
+@@ -495,27 +543,22 @@ scanChildren:
+ 						return
+ 					}
+ 
+-					size, err := getDirectorySizeFromDuWithLimiter(ctx, fullPath, limiter)
+-					if ctx.Err() != nil {
+-						return
+-					}
+-					if size <= 0 && err != nil {
+-						size, err = calculateDirSizeFastWithLimiter(ctx, fullPath, limiter, filesScanned, dirsScanned, bytesScanned, currentPath)
+-					}
++					result := measureFoldedDirectory(ctx, fullPath, limiter, dirsScanned)
+ 					if ctx.Err() != nil {
+ 						return
+ 					}
+-					if err != nil {
+-						noteFailure(err)
+-					}
+-					atomic.AddInt64(&total, size)
++					noteChildResult(result)
++					atomic.AddInt64(&total, result.TotalSize)
++					subtreeFilesScanned.Add(result.TotalFiles)
++					atomic.AddInt64(filesScanned, result.TotalFiles)
++					atomic.AddInt64(bytesScanned, result.TotalSize)
+ 					atomic.AddInt64(dirsScanned, 1)
+ 
+ 					trySend(ctx, entryChan, dirEntry{
+ 						Name:       child.Name(),
+ 						Path:       fullPath,
+-						Size:       size,
+-						State:      measurementState(size, err),
++						Size:       result.TotalSize,
++						State:      result.State,
+ 						IsDir:      true,
+ 						LastAccess: time.Time{},
+ 					}, scanSendTimeout)
+diff --git a/cmd/analyze/selection_navigation_test.go b/cmd/analyze/selection_navigation_test.go
+index 3dadd6a3..5e646c03 100644
+--- a/cmd/analyze/selection_navigation_test.go
++++ b/cmd/analyze/selection_navigation_test.go
+@@ -7,8 +7,135 @@ import (
+ 	"testing"
+ 
+ 	tea "charm.land/bubbletea/v2"
++	"github.com/charmbracelet/x/ansi"
+ )
+ 
++func TestFailedDirectoryScanDropsStaleRows(t *testing.T) {
++	for _, tt := range []struct {
++		name       string
++		staleCache bool
++	}{
++		{name: "uncached child"},
++		{name: "stale cached child", staleCache: true},
++	} {
++		t.Run(tt.name, func(t *testing.T) {
++			home := t.TempDir()
++			t.Setenv("HOME", home)
++			t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
++			t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
++
++			parent := t.TempDir()
++			child := filepath.Join(parent, "child")
++			keep := filepath.Join(parent, "keep.txt")
++			cachedFile := filepath.Join(child, "previous.txt")
++			if err := os.Mkdir(child, 0o700); err != nil {
++				t.Fatal(err)
++			}
++			for _, path := range []string{keep, cachedFile} {
++				if err := os.WriteFile(path, []byte("keep"), 0o600); err != nil {
++					t.Fatal(err)
++				}
++			}
++
++			m := newModel(parent, false)
++			m.scanning = false
++			m.tickRunning = true // The existing tick leaves just the scan command to run.
++			m.entriesAll = []dirEntry{
++				{Name: "keep.txt", Path: keep, Size: 4},
++				{Name: "child", Path: child, Size: 4, IsDir: true},
++			}
++			m.entries = m.entriesAll
++			m.largeFilesAll = []fileEntry{{Name: "keep.txt", Path: keep, Size: 4}}
++			m.largeFiles = m.largeFilesAll
++			m.totalSize, m.totalFiles, m.selected = 8, 2, 1
++			if tt.staleCache {
++				m.cache[child] = historyEntry{
++					Path:         child,
++					Entries:      []dirEntry{{Name: "previous.txt", Path: cachedFile, Size: 4}},
++					LargeFiles:   []fileEntry{{Name: "previous.txt", Path: cachedFile, Size: 4}},
++					TotalSize:    4,
++					TotalFiles:   1,
++					NeedsRefresh: true,
++				}
++			}
++
++			// Move the child after the parent listing was built so the real scan
++			// fails at ReadDir on both privileged and unprivileged test runners.
++			if err := os.Rename(child, filepath.Join(parent, "moved-child")); err != nil {
++				t.Fatal(err)
++			}
++			updated, scan := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
++			m = updated.(model)
++			if m.path != child || !m.scanning || scan == nil {
++				t.Fatalf("Enter did not start the child scan: path=%q scanning=%v command=%v", m.path, m.scanning, scan != nil)
++			}
++			if tt.staleCache {
++				if len(m.entries) != 1 || m.entries[0].Path != cachedFile || !m.viewNeedsRefresh {
++					t.Fatalf("refresh did not start with the cached child listing: %v", m.entries)
++				}
++			} else if len(m.entries) != 0 || len(m.largeFiles) != 0 {
++				t.Errorf("uncached child kept rows from the parent while starting its scan")
++			}
++			start, ok := scan().(liveScanStartMsg)
++			if !ok || start.id != m.liveScanID || start.path != child || !os.IsNotExist(start.err) {
++				t.Fatalf("expected the active child scan to fail at its missing path, got %+v", start)
++			}
++			t.Logf("active child scan returned %v", start.err)
++			updated, cmd := m.Update(start)
++			m = updated.(model)
++			if m.scanning || m.liveScanID != 0 || cmd != nil || !strings.HasPrefix(m.status, "Scan failed: ") {
++				t.Fatalf("scan failure did not settle: scanning=%v id=%d command=%v status=%q", m.scanning, m.liveScanID, cmd != nil, m.status)
++			}
++			if len(m.entriesAll)+len(m.entries)+len(m.largeFilesAll)+len(m.largeFiles) != 0 ||
++				m.viewNeedsRefresh || m.totalSize != 0 || m.totalFiles != 0 || m.scanState != scanUnavailable {
++				t.Errorf("scan failure kept listing data: rows=%v top=%v refresh=%v size=%d files=%d state=%v",
++					m.entries, m.largeFiles, m.viewNeedsRefresh, m.totalSize, m.totalFiles, m.scanState)
++			}
++
++			for _, topFiles := range []bool{false, true} {
++				view := m
++				if topFiles {
++					updated, _ := view.Update(tea.KeyPressMsg{Code: 't', Text: "t"})
++					view = updated.(model)
++					if !view.showLargeFiles {
++						t.Fatal("could not switch to the Top Files view")
++					}
++				}
++				view.width, view.height = 44, 30
++				screen := strings.Join(strings.Fields(ansi.Strip(view.View().Content)), " ")
++				if !strings.Contains(screen, "Scan failed:") || !strings.Contains(screen, "no such file or directory") ||
++					strings.Contains(screen, "Empty directory") || strings.Contains(screen, "No large files found") {
++					t.Errorf("failed scan reason missing from view (top files=%v): %s", topFiles, screen)
++				}
++				updated, cmd := view.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
++				confirmation := updated.(model)
++				if confirmation.deleteConfirm || confirmation.deleteTarget != nil || cmd != nil {
++					t.Errorf("Backspace opened confirmation after the scan failure (top files=%v): %+v", topFiles, confirmation.deleteTarget)
++				}
++				// Inspect the transition only. Never execute a returned action.
++				updated, cmd = confirmation.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
++				afterEnter := updated.(model)
++				if afterEnter.deleting || afterEnter.path != child || cmd != nil {
++					t.Errorf("Enter scheduled an action after the scan failure (top files=%v): deleting=%v path=%q command=%v",
++						topFiles, afterEnter.deleting, afterEnter.path, cmd != nil)
++				}
++			}
++
++			updated, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
++			back := updated.(model)
++			if back.path != parent || back.scanning || cmd != nil || len(back.entries) != 2 || back.entries[back.selected].Path != child {
++				t.Fatalf("Escape did not restore the parent listing: path=%q rows=%v selection=%d", back.path, back.entries, back.selected)
++			}
++			if strings.Contains(back.View().Content, "Scan failed:") {
++				t.Error("returning to the parent kept the child scan error")
++			}
++			if data, err := os.ReadFile(keep); err != nil || string(data) != "keep" {
++				t.Fatalf("parent file changed: data=%q err=%v", data, err)
++			}
++		})
++	}
++}
++
+ func TestGoBackClearsSelectionAndPreventsSilentChildDelete(t *testing.T) {
+ 	root := t.TempDir()
+ 	child := filepath.Join(root, "child")
+diff --git a/cmd/analyze/update.go b/cmd/analyze/update.go
+index 19947331..8caa7325 100644
+--- a/cmd/analyze/update.go
++++ b/cmd/analyze/update.go
+@@ -83,6 +83,7 @@ func (m model) Init() tea.Cmd {
+ }
+ 
+ func (m *model) newLiveScanRequest() (int64, *scanPublication) {
++	m.scanErr = ""
+ 	m.cancelLiveScan()
+ 	id := nextLiveScanID.Add(1)
+ 	ctx, cancel := context.WithCancel(context.Background())
+@@ -238,6 +239,33 @@ func (m *model) flushLiveEntryUpdates() {
+ 	}
+ }
+ 
++func (m *model) clearScanListing() {
++	m.entriesAll, m.entries = nil, nil
++	m.largeFilesAll, m.largeFiles = nil, nil
++	m.totalSize, m.totalFiles = 0, 0
++	m.selected, m.offset = 0, 0
++	m.largeSelected, m.largeOffset = 0, 0
++	m.scanState = scanUnavailable
++	m.scanTransient = false
++	m.viewNeedsRefresh = false
++}
++
++func (m *model) applyScanFailure(err error) {
++	// A failed refresh invalidates the current listing even when it was
++	// complete before a manual refresh or a post-Trash rescan.
++	m.clearScanListing()
++	m.resetEntryFilter()
++	m.resetLargeFilter()
++	m.multiSelected = make(map[string]bool)
++	m.largeMultiSelected = make(map[string]bool)
++	m.deleteConfirm = false
++	m.deleteTarget = nil
++	m.scanTransient = isTransientFailure(err)
++	delete(m.cache, m.path)
++	m.scanErr = fmt.Sprintf("Scan failed: %v", err)
++	m.status = m.scanErr
++}
++
+ func (m *model) finishLiveScan(result scanResult) {
+ 	pinFirstRow := m.liveSortMode == liveSortFreezeOnMove && m.autoSortLiveEntries
+ 	m.scanning = false
+@@ -381,6 +409,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+ 				if msg.logWarning != "" {
+ 					m.status += " · " + msg.logWarning
+ 				}
++				if msg.err != nil || msg.logWarning != "" {
++					m.deleteNotice = m.status
++				} else {
++					m.deleteNotice = ""
++				}
++				// The notice takes list rows; keep the selection on screen.
++				m.clampEntrySelection()
++				m.clampLargeSelection()
+ 
+ 				// Selective invalidation: only views whose size the delete
+ 				// changed need a refresh.
+@@ -428,6 +464,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+ 			if msg.logWarning != "" {
+ 				m.status += " · " + msg.logWarning
+ 			}
++			if msg.err != nil || msg.logWarning != "" {
++				m.deleteNotice = m.status
++			} else {
++				m.deleteNotice = ""
++			}
++			// The notice takes list rows; keep the selection on screen.
++			m.clampEntrySelection()
++			m.clampLargeSelection()
+ 		}
+ 		return m, nil
+ 	case scanResultMsg:
+@@ -437,7 +481,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+ 		m.cancelLiveScan()
+ 		m.scanning = false
+ 		if msg.err != nil {
+-			m.status = fmt.Sprintf("Scan failed: %v", msg.err)
++			m.applyScanFailure(msg.err)
+ 			return m, nil
+ 		}
+ 		filteredEntries := filterNonEmptyEntries(msg.result.Entries)
+@@ -499,7 +543,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+ 		if msg.err != nil {
+ 			m.cancelLiveScan()
+ 			m.scanning = false
+-			m.status = fmt.Sprintf("Scan failed: %v", msg.err)
++			m.applyScanFailure(msg.err)
+ 			return m, nil
+ 		}
+ 		m.liveScanID = msg.id
+@@ -694,6 +738,7 @@ func (m model) updateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+ 			}
+ 
+ 			m.deleteTarget = nil
++			m.deleteNotice = ""
+ 			if len(pathsToDelete) == 0 {
+ 				m.deleting = false
+ 				m.status = "Nothing to move to Trash"
+@@ -785,7 +830,7 @@ func (m model) updateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+ 		if key == "pgup" {
+ 			direction = -1
+ 		}
+-		rows := max(calculateViewport(m.height, m.showLargeFiles)/2, 1)
++		rows := max(m.listViewport(m.showLargeFiles)/2, 1)
+ 		if m.showLargeFiles {
+ 			m.largeSelected += direction * rows
+ 			m.clampLargeSelection()
+@@ -814,6 +859,7 @@ func (m model) updateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+ 		m.cancelLiveScan()
+ 		m.multiSelected = make(map[string]bool)
+ 		m.largeMultiSelected = make(map[string]bool)
++		m.deleteNotice = ""
+ 
+ 		if m.inOverviewMode() {
+ 			m.cancelOverviewScans(nil)
+@@ -845,6 +891,7 @@ func (m model) updateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+ 		m.cancelOverviewScans([]string{m.path})
+ 		m.cancelBackgroundCacheWrites([]string{m.path})
+ 		invalidateCacheTree(m.path)
++		delete(m.cache, m.path)
+ 		for path := range m.oldDownloadsSize {
+ 			if pathTouchesRemoved(path, []string{m.path}) {
+ 				delete(m.oldDownloadsSize, path)
+@@ -1255,6 +1302,7 @@ func (m *model) appendEntryFilterText(text string) {
+ }
+ 
+ func (m model) goBack() (tea.Model, tea.Cmd) {
++	m.scanErr = ""
+ 	m.cancelLiveScan()
+ 	m.multiSelected = make(map[string]bool)
+ 	m.largeMultiSelected = make(map[string]bool)
+@@ -1286,6 +1334,7 @@ func (m model) goBack() (tea.Model, tea.Cmd) {
+ 	m.scanTransient = last.NeedsRefresh
+ 	m.totalFiles = last.TotalFiles
+ 	m.viewNeedsRefresh = last.NeedsRefresh
++	m.deleteNotice = ""
+ 	m.clampEntrySelection()
+ 	m.clampLargeSelection()
+ 	if len(m.entries) == 0 {
+@@ -1336,11 +1385,13 @@ func (m model) goBack() (tea.Model, tea.Cmd) {
+ }
+ 
+ func (m *model) switchToOverviewMode() tea.Cmd {
++	m.scanErr = ""
+ 	m.cancelLiveScan()
+ 	m.isOverview = true
+ 	m.path = "/"
+ 	m.scanning = false
+ 	m.showLargeFiles = false
++	m.deleteNotice = ""
+ 	m.entriesAll = nil
+ 	m.resetEntryFilter()
+ 	m.resetLargeFilter()
+@@ -1393,6 +1444,7 @@ func (m model) enterSelectedDir() (tea.Model, tea.Cmd) {
+ 			m.history = append(m.history, snapshotFromModel(m))
+ 		}
+ 		m.path = selected.Path
++		m.scanErr = ""
+ 		m.selected = 0
+ 		m.offset = 0
+ 		m.status = "Scanning..."
+@@ -1410,6 +1462,7 @@ func (m model) enterSelectedDir() (tea.Model, tea.Cmd) {
+ 		}
+ 
+ 		m.resetLargeFilter()
++		m.deleteNotice = ""
+ 		if cached, ok := m.cache[m.path]; ok {
+ 			m.entriesAll = slices.Clone(cached.Entries)
+ 			m.entries = m.entriesAll
+@@ -1439,6 +1492,9 @@ func (m model) enterSelectedDir() (tea.Model, tea.Cmd) {
+ 			m.scanning = false
+ 			return m, nil
+ 		}
++		// The parent listing is already saved in history. An uncached child
++		// has no rows until its own scan supplies them.
++		m.clearScanListing()
+ 		m.lastTotalFiles = 0
+ 		if total, err := peekCacheTotalFiles(m.path); err == nil && total > 0 {
+ 			m.lastTotalFiles = total
+diff --git a/cmd/analyze/view.go b/cmd/analyze/view.go
+index 1eaf52f7..08171b08 100644
+--- a/cmd/analyze/view.go
++++ b/cmd/analyze/view.go
+@@ -9,6 +9,7 @@ import (
+ 	"unicode"
+ 
+ 	tea "charm.land/bubbletea/v2"
++	"github.com/charmbracelet/x/ansi"
+ )
+ 
+ // View renders the TUI.
+@@ -188,11 +189,13 @@ func (m model) viewContent() string {
+ 		if len(m.largeFiles) == 0 {
+ 			if m.largeFilter != "" {
+ 				fmt.Fprintf(&b, "  No matches for %q\n", m.largeFilter)
++			} else if m.scanErr != "" {
++				m.writeScanErr(&b)
+ 			} else {
+ 				fmt.Fprintln(&b, "  No large files found")
+ 			}
+ 		} else {
+-			viewport := calculateViewport(m.height, true)
++			viewport := m.listViewport(true)
+ 			start := max(m.largeOffset, 0)
+ 			end := min(start+viewport, len(m.largeFiles))
+ 			maxLargeSize := maxLargeFileSize(m.largeFiles)
+@@ -243,6 +246,8 @@ func (m model) viewContent() string {
+ 		if len(m.entries) == 0 {
+ 			if !m.inOverviewMode() && m.entryFilter != "" {
+ 				fmt.Fprintf(&b, "  No matches for %q\n", m.entryFilter)
++			} else if !m.inOverviewMode() && m.scanErr != "" {
++				m.writeScanErr(&b)
+ 			} else {
+ 				fmt.Fprintln(&b, "  Empty directory")
+ 			}
+@@ -330,7 +335,7 @@ func (m model) viewContent() string {
+ 			} else {
+ 				maxSize := maxDirEntrySize(m.entries)
+ 
+-				viewport := calculateViewport(m.height, false)
++				viewport := m.listViewport(false)
+ 				indexWidth := max(2, len(strconv.Itoa(len(m.entries))))
+ 				barW := calculateBarWidth(m.width)
+ 				nameWidth := max(1, calculateNameWidth(m.width)-(indexWidth-2))
+@@ -480,10 +485,39 @@ func (m model) viewContent() string {
+ 			fmt.Fprintf(&b, "%sApp bundle: only the bundle moves to Trash. Use %s to also remove its support files.%s\n",
+ 				colorYellow, uninstallCommandForApp(m.deleteTarget.Name), colorReset)
+ 		}
++	} else if lines := m.deleteNoticeLines(); len(lines) > 0 {
++		fmt.Fprintln(&b)
++		for _, line := range lines {
++			fmt.Fprintf(&b, "%s%s%s\n", colorYellow, line, colorReset)
++		}
+ 	}
+ 	return b.String()
+ }
+ 
++// deleteNoticeLines wraps the Trash result notice to the terminal width. The
++// renderer clips each line at the right edge, so one long line hid the refusal
++// reason or log warning that follows a long path.
++func (m model) deleteNoticeLines() []string {
++	if m.deleteNotice == "" || m.inOverviewMode() || (m.deleteConfirm && m.deleteTarget != nil) {
++		return nil
++	}
++	notice := m.deleteNotice
++	if m.width > 0 {
++		notice = ansi.Wrap(notice, m.width, "/")
++	}
++	return strings.Split(notice, "\n")
++}
++
++// listViewport is calculateViewport less the rows the delete notice takes, so
++// the notice does not push the header off the top of the screen.
++func (m model) listViewport(isLargeFiles bool) int {
++	height := m.height
++	if lines := len(m.deleteNoticeLines()); lines > 0 && height > 0 {
++		height = max(height-lines-1, 1)
++	}
++	return calculateViewport(height, isLargeFiles)
++}
++
+ func (m model) writeOverviewStatus(b *strings.Builder) {
+ 	const prompt = "Select a location to explore:"
+ 	status := m.status
+@@ -766,3 +800,15 @@ func calculateViewport(termHeight int, isLargeFiles bool) int {
+ 
+ 	return available
+ }
++
++// writeScanErr wraps the scan error under its indent. The renderer clips each
++// line at the right edge, which hid the reason that follows a long path.
++func (m model) writeScanErr(b *strings.Builder) {
++	msg := m.scanErr
++	if m.width > 2 {
++		msg = ansi.Wrap(msg, m.width-2, "/")
++	}
++	for line := range strings.SplitSeq(msg, "\n") {
++		fmt.Fprintf(b, "  %s%s%s\n", colorYellow, line, colorReset)
++	}
++}

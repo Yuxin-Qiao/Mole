@@ -1,0 +1,11 @@
+--- a/cmd/analyze/update.go
++++ b/cmd/analyze/update.go
+@@ -380,6 +380,8 @@
+ 	case tea.WindowSizeMsg:
+ 		m.width = msg.Width
+ 		m.height = msg.Height
++		m.clampEntrySelection()
++		m.clampLargeSelection()
+ 		return m, nil
+ 	case deleteProgressMsg:
+ 		if msg.done {
