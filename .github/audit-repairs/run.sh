@@ -12,8 +12,10 @@ case "$TARGET_PLATFORM" in
   linux) sha=0658f64d74eb9838d47a653127e179186fcda66b ;;
 esac
 git fetch --no-tags --depth=1 https://github.com/tw93/Mole.git "$sha"
-git archive FETCH_HEAD | tar -xf - -C "$baseline"
-git archive FETCH_HEAD | tar -xf - -C "$candidate"
+git archive --output="$RUNNER_TEMP/mole-base.tar" FETCH_HEAD
+tar -xf "$RUNNER_TEMP/mole-base.tar" -C "$baseline"
+tar -xf "$RUNNER_TEMP/mole-base.tar" -C "$candidate"
+echo "Prepared isolated source at $sha"
 expect_red() {
   local name=$1 marker=$2 code=0
   shift 2
