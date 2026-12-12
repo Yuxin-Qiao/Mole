@@ -1,0 +1,29 @@
+name: Verify Analyze directory identity
+on:
+  push:
+    branches: [codex/verify-directory-identity]
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify independently on each original base
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+          MOLE_TEST_NO_AUTH: "1"
+        run: bash .github/identity/run.sh

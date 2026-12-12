@@ -1,0 +1,385 @@
+diff --git a/cmd/analyze/cache.go b/cmd/analyze/cache.go
+index 37dcffd1..9d9c226b 100644
+--- a/cmd/analyze/cache.go
++++ b/cmd/analyze/cache.go
+@@ -15,6 +15,7 @@ import (
+ 	"strings"
+ 	"sync"
+ 	"sync/atomic"
++	"syscall"
+ 	"time"
+ 
+ 	"github.com/cespare/xxhash/v2"
+@@ -65,6 +66,7 @@ var (
+ 
+ func snapshotFromModel(m model) historyEntry {
+ 	return historyEntry{
++		directory:     m.cache[m.path].directory,
+ 		Path:          m.path,
+ 		State:         m.scanState,
+ 		Entries:       slices.Clone(m.entries),
+@@ -92,6 +94,7 @@ func filterNonEmptyEntries(entries []dirEntry) []dirEntry {
+ 
+ func historyEntryFromScanResult(path string, result scanResult, previous historyEntry, needsRefresh bool) historyEntry {
+ 	entry := historyEntry{
++		directory:     result.directory,
+ 		Path:          path,
+ 		State:         result.State,
+ 		Entries:       slices.Clone(result.Entries),
+@@ -669,20 +672,66 @@ func loadRawCacheFromDisk(path string) (*cacheEntry, error) {
+ 	return &entry, nil
+ }
+ 
+-func loadCacheFromDisk(path string) (*cacheEntry, error) {
+-	entry, err := loadRawCacheFromDisk(path)
++// directoryVersion binds directory listings to a filesystem object and mtime.
++type directoryIdentity struct {
++	Device uint64
++	Inode  uint64
++}
++
++type directoryVersion struct {
++	directoryIdentity
++	ModTime time.Time
++}
++
++func readDirectoryVersion(path string) (directoryVersion, error) {
++	info, err := os.Stat(path)
+ 	if err != nil {
+-		return nil, err
++		return directoryVersion{}, err
+ 	}
++	stat, ok := info.Sys().(*syscall.Stat_t)
++	if !ok || !info.IsDir() || stat.Ino == 0 {
++		return directoryVersion{}, fmt.Errorf("directory identity unavailable")
++	}
++	return directoryVersion{directoryIdentity: directoryIdentity{Device: uint64(stat.Dev), Inode: uint64(stat.Ino)}, ModTime: info.ModTime()}, nil
++}
+ 
+-	info, err := os.Stat(path)
++func (v directoryVersion) sameDirectory(other directoryVersion) bool {
++	return v.Inode != 0 && v.directoryIdentity == other.directoryIdentity
++}
++
++func (v directoryVersion) matches(other directoryVersion) bool {
++	return v.sameDirectory(other) && v.ModTime.Equal(other.ModTime)
++}
++
++func (v directoryVersion) changed(path string) bool {
++	if v.Inode == 0 {
++		return false
++	}
++	current, err := readDirectoryVersion(path)
++	return err != nil || !v.matches(current)
++}
++
++func loadDirectoryCache(path string) (*cacheEntry, directoryVersion, error) {
++	entry, err := loadRawCacheFromDisk(path)
++	if err != nil {
++		return nil, directoryVersion{}, err
++	}
++	current, err := readDirectoryVersion(path)
+ 	if err != nil {
+-		// The directory is gone, so nothing will ever refresh or reuse this
+-		// entry. Churn-heavy trees (node_modules, simulator data) otherwise
+-		// leave one orphan per directory behind for a full TTL.
+ 		if os.IsNotExist(err) {
+ 			removeCacheEntry(path)
+ 		}
++		return nil, directoryVersion{}, err
++	}
++	if entry.DirectoryID != current.directoryIdentity {
++		return nil, directoryVersion{}, fmt.Errorf("cache expired: directory identity changed")
++	}
++	return entry, current, nil
++}
++
++func loadCacheFromDisk(path string) (*cacheEntry, error) {
++	entry, current, err := loadDirectoryCache(path)
++	if err != nil {
+ 		return nil, err
+ 	}
+ 
+@@ -699,7 +748,7 @@ func loadCacheFromDisk(path string) (*cacheEntry, error) {
+ 	// recent the scan. The TUI still paints it at once through
+ 	// loadStaleCacheFromDisk and refreshes behind it, and the rescan reuses the
+ 	// unchanged subtrees below, so refusing costs one level, not a full scan.
+-	if info.ModTime().After(entry.ModTime) {
++	if !entry.ModTime.Equal(current.ModTime) {
+ 		return nil, fmt.Errorf("cache expired: directory modified")
+ 	}
+ 
+@@ -709,18 +758,11 @@ func loadCacheFromDisk(path string) (*cacheEntry, error) {
+ // loadStaleCacheFromDisk loads cache without strict freshness checks.
+ // It is used for fast first paint before triggering a background refresh.
+ func loadStaleCacheFromDisk(path string) (*cacheEntry, error) {
+-	entry, err := loadRawCacheFromDisk(path)
++	entry, _, err := loadDirectoryCache(path)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+ 
+-	if _, err := os.Stat(path); err != nil {
+-		if os.IsNotExist(err) {
+-			removeCacheEntry(path)
+-		}
+-		return nil, err
+-	}
+-
+ 	// Only the authoritative TTL deletes: staleCacheTTL is the shorter
+ 	// first-paint window, and an entry past it is still valid for a full scan.
+ 	if age := time.Since(entry.ScanTime); age < 0 || age > staleCacheTTL {
+@@ -747,10 +789,13 @@ func saveCacheToDiskWithOptions(publication *scanPublication, path string, resul
+ 		return err
+ 	}
+ 
+-	info, err := os.Stat(path)
++	current, err := readDirectoryVersion(path)
+ 	if err != nil {
+ 		return err
+ 	}
++	if result.directory.Inode != 0 && !result.directory.matches(current) {
++		return fmt.Errorf("directory changed during scan")
++	}
+ 
+ 	// Recursive measurements and disk snapshots stay bounded. A shortened
+ 	// listing is useful for first paint and subtree totals, but browsing it
+@@ -766,7 +811,8 @@ func saveCacheToDiskWithOptions(publication *scanPublication, path string, resul
+ 		LargeFiles:              result.LargeFiles,
+ 		TotalSize:               result.TotalSize,
+ 		TotalFiles:              result.TotalFiles,
+-		ModTime:                 info.ModTime(),
++		DirectoryID:             current.directoryIdentity,
++		ModTime:                 current.ModTime,
+ 		ScanTime:                time.Now(),
+ 		NeedsRefresh:            needsRefresh,
+ 		HasOverviewIgnoredChild: result.hasOverviewIgnoredChild,
+@@ -814,10 +860,9 @@ func removeCacheEntryForScan(publication *scanPublication, path string) error {
+ 
+ // peekCacheTotalFiles reads the total file count from cache, ignoring
+ // expiration, for initial scan progress estimates. It shares
+-// loadRawCacheFromDisk so a schema-stale or corrupt entry is rejected and
+-// cleaned up here too rather than feeding an estimate no scan would accept.
++// the directory identity check so a replaced path cannot supply an estimate.
+ func peekCacheTotalFiles(path string) (int64, error) {
+-	entry, err := loadRawCacheFromDisk(path)
++	entry, _, err := loadDirectoryCache(path)
+ 	if err != nil {
+ 		return 0, err
+ 	}
+diff --git a/cmd/analyze/cache_identity_test.go b/cmd/analyze/cache_identity_test.go
+new file mode 100644
+index 00000000..36147675
+--- /dev/null
++++ b/cmd/analyze/cache_identity_test.go
+@@ -0,0 +1,92 @@
++package main
++
++import (
++	"os"
++	"path/filepath"
++	"testing"
++	"time"
++)
++
++func TestDirectoryCacheRejectsReplacement(t *testing.T) {
++	for _, delta := range []time.Duration{0, -time.Hour} {
++		t.Run(delta.String(), func(t *testing.T) {
++			home := scanHome(t)
++			t.Setenv("HOME", home)
++			t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
++			root := filepath.Join(home, "root")
++			child := filepath.Join(root, "child")
++			if err := os.MkdirAll(child, 0700); err != nil {
++				t.Fatal(err)
++			}
++			if err := os.WriteFile(filepath.Join(child, "before"), make([]byte, 4096), 0600); err != nil {
++				t.Fatal(err)
++			}
++			m := newModel(root, false)
++			old := runScanResultCmd(t, m.scanFreshCmd(child))
++			if old.err != nil || old.result.TotalFiles != 1 {
++				t.Fatalf("warm scan = %+v", old)
++			}
++			if err := saveCacheToDisk(child, old.result); err != nil {
++				t.Fatal(err)
++			}
++			if got, err := loadCacheFromDisk(child); err != nil || got.TotalFiles != 1 {
++				t.Fatalf("unchanged directory cache = %v, %v", got, err)
++			}
++			before, err := os.Stat(child)
++			if err != nil {
++				t.Fatal(err)
++			}
++			if err := os.Rename(child, filepath.Join(home, "moved")); err != nil {
++				t.Fatal(err)
++			}
++			if err := os.Mkdir(child, 0700); err != nil {
++				t.Fatal(err)
++			}
++			stamp := before.ModTime().Add(delta)
++			if err := os.Chtimes(child, stamp, stamp); err != nil {
++				t.Fatal(err)
++			}
++			after, err := os.Stat(child)
++			if err != nil {
++				t.Fatal(err)
++			}
++			if os.SameFile(before, after) || !after.ModTime().Equal(stamp) {
++				t.Fatal("fixture did not replace the directory at the requested timestamp")
++			}
++			for name, load := range map[string]func(string) (*cacheEntry, error){"current": loadCacheFromDisk, "stale": loadStaleCacheFromDisk} {
++				if _, err := load(child); err == nil {
++					t.Errorf("%s cache accepted the replaced directory", name)
++				}
++			}
++			if n, err := peekCacheTotalFiles(child); err == nil {
++				t.Errorf("estimated %d files from the replaced directory", n)
++			}
++			m.entries = []dirEntry{{Name: "child", Path: child, IsDir: true}}
++			m.entriesAll = m.entries
++			m.cache[child] = historyEntryFromScanResult(child, old.result, historyEntry{}, false)
++			next, cmd := m.enterSelectedDir()
++			entered := next.(model)
++			if cmd == nil || !entered.scanning || len(entered.entries) != 0 {
++				t.Error("entering the replaced directory reused the in-memory listing")
++			}
++			entered.cancelLiveScan()
++
++			m.path = filepath.Join(child, "another")
++			m.history = []historyEntry{historyEntryFromScanResult(child, old.result, historyEntry{}, false)}
++			next, cmd = m.goBack()
++			returned := next.(model)
++			if cmd == nil || !returned.scanning || len(returned.entries) != 0 {
++				t.Error("returning to the replaced directory restored the old listing")
++			}
++			returned.cancelLiveScan()
++
++			if err := saveCacheToDisk(child, old.result); err == nil {
++				t.Error("an in-flight result was published against the new directory")
++			}
++			fresh := runScanResultCmd(t, m.scanFreshCmd(root))
++			if fresh.err != nil || fresh.result.TotalFiles != 0 || fresh.result.TotalSize != 0 {
++				t.Errorf("re-scan reused the old directory: %+v", fresh)
++			}
++		})
++	}
++}
+diff --git a/cmd/analyze/live_scan.go b/cmd/analyze/live_scan.go
+index 9848ae62..b7750e7a 100644
+--- a/cmd/analyze/live_scan.go
++++ b/cmd/analyze/live_scan.go
+@@ -136,6 +136,10 @@ func startLiveScanCmd(id int64, path string, publication *scanPublication, files
+ }
+ 
+ func readLiveScanInitialEntries(root string, limiter *scanLimiter) (scanResult, []liveScanTarget, error) {
++	directory, err := readDirectoryVersion(root)
++	if err != nil {
++		return scanResult{}, nil, err
++	}
+ 	children, err := os.ReadDir(root)
+ 	if err != nil {
+ 		return scanResult{}, nil, err
+@@ -244,6 +248,7 @@ func readLiveScanInitialEntries(root string, limiter *scanLimiter) (scanResult,
+ 	sortDirEntriesBySize(entries)
+ 	largeFiles = topLargeFiles(largeFiles)
+ 	return scanResult{
++		directory:               directory,
+ 		Entries:                 entries,
+ 		TotalSize:               totalSize,
+ 		TotalFiles:              totalFiles,
+@@ -390,6 +395,7 @@ func runLiveScan(
+ 		state = scanPartial
+ 	}
+ 	result := scanResult{
++		directory:               initial.directory,
+ 		State:                   state,
+ 		Entries:                 finalEntries,
+ 		LargeFiles:              largeFiles,
+diff --git a/cmd/analyze/model.go b/cmd/analyze/model.go
+index 9adffe5a..d24d88e2 100644
+--- a/cmd/analyze/model.go
++++ b/cmd/analyze/model.go
+@@ -87,6 +87,7 @@ type fileEntry struct {
+ }
+ 
+ type scanResult struct {
++	directory  directoryVersion
+ 	State      scanState
+ 	Entries    []dirEntry
+ 	LargeFiles []fileEntry
+@@ -123,6 +124,7 @@ type cacheEntry struct {
+ 	LargeFiles              []fileEntry
+ 	TotalSize               int64
+ 	TotalFiles              int64
++	DirectoryID             directoryIdentity
+ 	ModTime                 time.Time
+ 	ScanTime                time.Time
+ 	NeedsRefresh            bool
+@@ -135,6 +137,7 @@ type cacheEntry struct {
+ 
+ func (e *cacheEntry) scanResult() scanResult {
+ 	return scanResult{
++		directory:               directoryVersion{directoryIdentity: e.DirectoryID, ModTime: e.ModTime},
+ 		State:                   e.State,
+ 		Entries:                 e.Entries,
+ 		LargeFiles:              e.LargeFiles,
+@@ -145,6 +148,7 @@ func (e *cacheEntry) scanResult() scanResult {
+ }
+ 
+ type historyEntry struct {
++	directory     directoryVersion
+ 	State         scanState
+ 	Path          string
+ 	Entries       []dirEntry
+diff --git a/cmd/analyze/scanner.go b/cmd/analyze/scanner.go
+index 960a6a06..f991aa0f 100644
+--- a/cmd/analyze/scanner.go
++++ b/cmd/analyze/scanner.go
+@@ -290,6 +290,10 @@ func scanPathConcurrentWithLimiter(ctx context.Context, root string, filesScanne
+ 	if err := ctx.Err(); err != nil {
+ 		return scanResult{}, err
+ 	}
++	directory, err := readDirectoryVersion(root)
++	if err != nil {
++		return scanResult{}, err
++	}
+ 	children, err := os.ReadDir(root)
+ 	if err != nil {
+ 		return scanResult{}, err
+@@ -634,6 +638,7 @@ scanChildren:
+ 		state = scanPartial
+ 	}
+ 	return scanResult{
++		directory:               directory,
+ 		State:                   state,
+ 		Entries:                 entries,
+ 		LargeFiles:              largeFiles,
+diff --git a/cmd/analyze/update.go b/cmd/analyze/update.go
+index 4e17d741..c399ad56 100644
+--- a/cmd/analyze/update.go
++++ b/cmd/analyze/update.go
+@@ -1247,6 +1247,10 @@ func (m model) goBack() (tea.Model, tea.Cmd) {
+ 	}
+ 
+ 	last := m.history[len(m.history)-1]
++	if !last.IsOverview && last.directory.changed(last.Path) {
++		delete(m.cache, last.Path)
++		last = historyEntry{Path: last.Path, NeedsRefresh: true, State: scanUnavailable}
++	}
+ 	m.history = m.history[:len(m.history)-1]
+ 	m.path = last.Path
+ 	m.selected = last.Selected
+@@ -1389,6 +1393,12 @@ func (m model) enterSelectedDir() (tea.Model, tea.Cmd) {
+ 		}
+ 
+ 		m.resetLargeFilter()
++		if cached, ok := m.cache[m.path]; ok && cached.directory.changed(m.path) {
++			delete(m.cache, m.path)
++			m.entriesAll, m.entries = nil, nil
++			m.largeFilesAll, m.largeFiles = nil, nil
++			m.totalSize, m.totalFiles = 0, 0
++		}
+ 		if cached, ok := m.cache[m.path]; ok {
+ 			m.entriesAll = slices.Clone(cached.Entries)
+ 			m.entries = m.entriesAll
