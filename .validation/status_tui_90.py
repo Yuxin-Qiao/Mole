@@ -79,11 +79,13 @@ with tempfile.TemporaryDirectory(prefix='mole-status-live-') as temp:
                     last_size=len(live.raw)
                     last_t=now
                 if now>=next_tick:
-                    values=command('/bin/ps','-p',pid,'-o','time=,rss=').split()
-                    assert len(values)==2,values
-                    fd=len(list((Path('/proc')/pid/'fd').iterdir()))
-                    evidence['checkpoints'].append(dict(at_s=now-t0,cpu_s=cpu(values[0]),
-                        rss_kib=int(values[1]),fds=fd,
+                    proc = Path('/proc') / pid
+                    stat = (proc / 'stat').read_text().rsplit(')', 1)[1].split()
+                    seconds = (int(stat[11]) + int(stat[12])) / os.sysconf('SC_CLK_TCK')
+                    rss_kib = int(stat[21]) * os.sysconf('SC_PAGE_SIZE') // 1024
+                    fd = len(list((proc / 'fd').iterdir()))
+                    evidence['checkpoints'].append(dict(at_s=now-t0,cpu_s=seconds,
+                        rss_kib=rss_kib,fds=fd,
                         wire=len(live.raw),wire_bursts=bursts))
                     next_tick+=10
             def resize(w,h):
