@@ -33,8 +33,8 @@ for scenario in normal no-space denied retry; do
     printf 'preflight=%s exit=%s\n' "$scenario" "$status"
     if [[ "$scenario" == denied ]]; then
         test "$status" = 1
-        grep -q 'was refused.*Permission denied' "$isolated/check.out"
-        grep -q 'Nothing was removed' "$isolated/check.out"
+        grep -q 'was refused.*Permission denied' "$isolated/check.err"
+        grep -q 'Nothing was removed' "$isolated/check.err"
     else
         test "$status" = 0
         test ! -s "$isolated/check.err"
