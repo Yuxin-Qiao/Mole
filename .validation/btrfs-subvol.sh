@@ -29,33 +29,21 @@ child_mounted=true
 findmnt -n -o TARGET,SOURCE,FSTYPE,FSROOT --target "$mounted_child"
 sudo btrfs subvolume list "$volume"
 stat -c 'device=%d inode=%i blocks=%b %n' "$mounted_child/data" "$mounted_child/data-copy" "$root/node_modules/.snapshots/retained/data"
-mkdir "$scratch/bin"
-cat > "$scratch/bin/du" <<'SH'
-#!/bin/sh
-printf '%s\n' "$*" >> "$MOLE_VALIDATION_DU_LOG"
-exit 1
-SH
-chmod 700 "$scratch/bin/du"
+export GOMODCACHE="$(go env GOMODCACHE)"
 export MOLE_TEST_NO_AUTH=1 HOME="$volume/home" XDG_CONFIG_HOME="$scratch/config" XDG_CACHE_HOME="$scratch/cache"
-export MOLE_VALIDATION_DU_LOG="$scratch/du.log"
-for mode in normal fallback; do
-    for trial in 1 2 3; do
-        if [[ $mode == fallback ]]; then
-            PATH="$scratch/bin:$PATH" ./mole analyze --json -- "$root"
-        else
-            ./mole analyze --json -- "$root"
-        fi > "$scratch/result.json"
-        python3 - "$scratch/result.json" "$mounted_child/data" "$mode" "$trial" <<'PY'
+for trial in 1 2 3; do
+    ./mole analyze --json -- "$root" > "$scratch/result.json"
+    python3 - "$scratch/result.json" "$mounted_child/data" "$trial" <<'PY2'
 import json, os, sys
-path, file, mode, trial = sys.argv[1:]
+path, file, trial = sys.argv[1:]
 with open(path, encoding='utf-8') as f:
     result = json.load(f)
 st = os.stat(file)
 expected = min(st.st_size, st.st_blocks * 512)
 assert expected == 8192
 assert (result["total_files"], result["total_size"]) == (2, expected), result
-print(json.dumps(dict(mode=mode, trial=int(trial), files=2, allocated=expected)))
-PY
-    done
+print(json.dumps(dict(mode="normal", trial=int(trial), files=2, allocated=expected)))
+PY2
 done
-test "$(wc -l < "$MOLE_VALIDATION_DU_LOG")" -ge 3
+cp .validation/btrfs_subvol_validation_test.go cmd/analyze/plan_btrfs_subvol_test.go
+MOLE_PLAN_BTRFS_ROOT="$root" go test -v -count=3 -run '^TestPlanMountedBtrfsFoldedFallback$' ./cmd/analyze
