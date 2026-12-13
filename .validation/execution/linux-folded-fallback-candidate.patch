@@ -1,0 +1,14 @@
+--- a/cmd/analyze/scanner.go
++++ b/cmd/analyze/scanner.go
+@@ -268,8 +268,9 @@
+ 
+ 	size, sizeErr := getDirectorySizeFromDu(ctx, path)
+ 	if size == 0 && sizeErr != nil && ctx.Err() == nil {
+-		var fallbackFiles, fallbackBytes int64
+-		size, sizeErr = calculateDirSizeFastWithLimiter(ctx, path, limiter, &fallbackFiles, dirsScanned, &fallbackBytes, nil)
++		fallbackCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
++		size, sizeErr = getDirectoryLogicalSizeWithExclude(fallbackCtx, path, "", nil)
++		cancel()
+ 	}
+ 
+ 	ctx, cancel := context.WithTimeout(ctx, duTimeout)

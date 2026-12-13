@@ -100,7 +100,8 @@ if [[ $(<"$run_dir/analyze-signal-prepare.rc") == 0 ]]; then
         fi
     fi
 fi
-run_step go 600s go test ./cmd/... ./internal/...
+run_step go 600s env -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME -u XDG_DATA_HOME \
+    go test ./cmd/... ./internal/...
 home_fixture=cmd/analyze/zz_plan_linux_home_test.go
 if [[ ! -e "$home_fixture" ]]; then
     cp "$pack_dir/execution/linux-home-scan-holdout.go" "$home_fixture"
@@ -117,7 +118,9 @@ else
 fi
 run_step vet 300s go vet ./...
 run_step shellcheck 300s shellcheck -x mole mo install.sh bin/*.sh lib/*/*.sh scripts/*.sh
-run_step bats 1200s bats tests/
+# Bats creates an isolated per-test HOME. Keep its base short enough for
+# Linux's Unix socket pathname limit.
+run_step bats 1200s env BATS_TMPDIR=/tmp bats tests/
 run_step status-minimal 180s go test -v -count=3 \
     -run '^(TestReadGPUsWithoutDRMOrUnknownVendorIsEmpty|TestReadBatteriesNoPowerSupplyDirectory|TestCollectFastAvoidsExternalCommands|TestNetworkRatesUseEachInterfacesLastSample)$' ./cmd/status
 for test_name in TestReadGPUsWithoutDRMOrUnknownVendorIsEmpty TestReadBatteriesNoPowerSupplyDirectory \

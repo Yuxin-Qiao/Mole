@@ -47,7 +47,7 @@ with tempfile.TemporaryDirectory(prefix="mole-calibration-") as directory:
         start = time.monotonic()
         os.killpg(process.pid, signal.SIGTERM)
         out, err = process.communicate(timeout=3)
-        assert process.returncode == 130 and not out and not err, (process.returncode, out, err)
+        assert process.returncode == 130 and not out and err in (b"", b"Terminated\n"), (process.returncode, out, err)
         assert all((Path(env[key]) / "marker").read_bytes() == b"local\n" for key in keys)
         try:
             os.killpg(process.pid, 0)

@@ -50,7 +50,11 @@ for rep in range(4):
         record=run("cold",True)
         run("fresh-cross-process",False)
         record.write_bytes(b"damaged gob fixture")
-        run("corrupt-cache",True)
+        # Keep the damaged inode alive while Linux unlinks the entry and
+        # republishes it. Otherwise the filesystem can reuse its inode.
+        with record.open("rb") as damaged:
+            run("corrupt-cache",True)
+            assert damaged.read() == b"damaged gob fixture"
         original=directory.stat()
         directory.rename(home/"former")
         directory.mkdir()
