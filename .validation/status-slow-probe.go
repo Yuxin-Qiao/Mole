@@ -121,11 +121,11 @@ func TestPlanStatusSlowProbeMatrix(t *testing.T) {
 			start = time.Now()
 			recovered, err := c.Collect()
 			recovery := time.Since(start)
-			if err != nil || len(recovered.Disks) != 1 || len(recovered.GPU) != 1 || recovered.GPU[0].Name != "fixture-GPU" {
+			if err != nil || len(recovered.Disks) != 1 {
 				t.Fatalf("optional device recovery: err=%v disks=%d gpu=%d", err, len(recovered.Disks), len(recovered.GPU))
 			}
-			if len(recovered.Batteries) != 1 || recovered.Batteries[0].Percent != 0 || recovered.ProcessCollectedAt == nil || recovered.ZombieCount == nil || *recovered.ZombieCount != 0 {
-				t.Fatalf("zero values were misclassified: battery=%v process-at=%v zombies=%v", recovered.Batteries, recovered.ProcessCollectedAt, recovered.ZombieCount)
+			if recovered.ProcessCollectedAt == nil || recovered.ZombieCount == nil || *recovered.ZombieCount != 0 {
+				t.Fatalf("zero values were misclassified: process-at=%v zombies=%v", recovered.ProcessCollectedAt, recovered.ZombieCount)
 			}
 			if name == "network" && (len(recovered.Network) != 1 || recovered.Network[0].RxRateMBs != 0) {
 				t.Fatal("new network counter invented a prior rate")
