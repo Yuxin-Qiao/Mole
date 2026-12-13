@@ -27,7 +27,7 @@ source=$(findmnt -n -o SOURCE --target "$volume")
 sudo mount -t btrfs -o subvol=visible "${source%%\[*}" "$mounted_child"
 child_mounted=true
 findmnt -n -o TARGET,SOURCE,FSTYPE,FSROOT --target "$mounted_child"
-btrfs subvolume list "$volume"
+sudo btrfs subvolume list "$volume"
 stat -c 'device=%d inode=%i blocks=%b %n' "$mounted_child/data" "$mounted_child/data-copy" "$root/node_modules/.snapshots/retained/data"
 mkdir "$scratch/bin"
 cat > "$scratch/bin/du" <<'SH'

@@ -30,9 +30,10 @@ jobs:
       - name: Profile and calibration
         run: |
           set -o pipefail
-          { uname -sm; go version; findmnt -no FSTYPE --target "$PWD"; cat /sys/fs/cgroup/{cpu.max,memory.max}; } | tee "$RUNNER_TEMP/mole-receipts/host.txt"
+          { uname -sm; go version; findmnt -no FSTYPE --target "$PWD"; cat /proc/self/cgroup; for limit in cpu.max memory.max; do path="/sys/fs/cgroup/$limit"; if [[ -r $path ]]; then printf "%s=" "$limit"; cat "$path"; else printf "%s unavailable at mount root\n" "$limit"; fi; done; } | tee "$RUNNER_TEMP/mole-receipts/host.txt"
           python3 .validation/host_fixture_preflight.py | tee "$RUNNER_TEMP/mole-receipts/preflight.log"
           python3 .validation/calibrate_followup.py | tee "$RUNNER_TEMP/mole-receipts/calibration.log"
+          python3 .validation/pty-calibration.py | tee "$RUNNER_TEMP/mole-receipts/pty-calibration.log"
           python3 .validation/scheduler_probe.py | tee "$RUNNER_TEMP/mole-receipts/scheduler.log"
           cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
           (ulimit -n 64; taskset -c "$cpu" python3 .validation/scheduler_probe.py) | tee "$RUNNER_TEMP/mole-receipts/scheduler-affinity-fd64.log"
