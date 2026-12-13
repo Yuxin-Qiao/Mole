@@ -1,0 +1,57 @@
+name: Linux overview cache before and after
+on:
+  push:
+    branches: [codex/linux-overview-cache-proof-20261213]
+permissions:
+  contents: read
+jobs:
+  replay:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Compare exact revisions and capture distinct assertions
+        run: |
+          set -euo pipefail
+          output="$RUNNER_TEMP/overview-proof"
+          mkdir -p "$output"
+          { uname -sm; go version; git rev-parse HEAD^ HEAD^^; } > "$output/platform.txt"
+          test "$(git rev-parse HEAD^)" = 8f3904b3c013fecdc67a67a3cf29abe29ee49acb
+          test "$(git rev-parse HEAD^^)" = 6bf8737816a595122b91fc41eb3b27cfea8f0fc9
+          go mod download
+          export GOMODCACHE="$(go env GOMODCACHE)"
+          export HOME="$(mktemp -d)" MOLE_TEST_NO_AUTH=1
+          unset XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          original="$(mktemp -d "$RUNNER_TEMP/source-before.XXXXXX")"
+          git archive HEAD^^ | tar -x -C "$original"
+          cp cmd/analyze/overview_cache_process_test.go "$original/cmd/analyze/"
+          pattern='^TestOverviewSnapshotAcrossProcesses$'
+          before_status=0
+          (cd "$original" && go test -v -count=3 -run "$pattern" ./cmd/analyze) >"$output/before.log" 2>&1 || before_status=$?
+          echo "$before_status" >"$output/before.rc"
+          after_status=0
+          go test -v -count=3 -run "$pattern" ./cmd/analyze >"$output/after.log" 2>&1 || after_status=$?
+          echo "$after_status" >"$output/after.rc"
+          test "$before_status" = 1
+          test "$after_status" = 0
+          for mode in read store invalidate; do
+              test "$(grep -c "^[[:space:]]*--- FAIL: TestOverviewSnapshotAcrossProcesses/$mode " "$output/before.log")" = 3
+              test "$(grep -c "^[[:space:]]*--- PASS: TestOverviewSnapshotAcrossProcesses/$mode " "$output/after.log")" = 3
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: linux-overview-proof-${{ matrix.runner }}
+          path: ${{ runner.temp }}/overview-proof/
+          retention-days: 2
