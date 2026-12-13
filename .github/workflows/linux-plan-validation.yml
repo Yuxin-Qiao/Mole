@@ -45,7 +45,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/mole-plan-evidence"
           (cd .validation && sha256sum -c inputs.sha256)
-          bash .validation/execution/linux-native-retry.sh "$PWD" "$RUNNER_TEMP/mole-plan-evidence/mole-linux-${{ matrix.arch }}.retry"
+          bash .validation/execution/linux-native-go-final.sh "$PWD" "$RUNNER_TEMP/mole-plan-evidence/mole-linux-${{ matrix.arch }}.retry"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
