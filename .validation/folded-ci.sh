@@ -38,7 +38,8 @@ else
     printf '1\n' >"$out/baseline.rc"
     rc=1
 fi
-step build make build
+step build make "GOARCH=$(go env GOHOSTARCH)" build
+file bin/analyze-go bin/status-go bin/trash-go >"$out/helper-architecture.txt"
 step regression go test -v -count=3 -run 'TestFoldedDirectory|TestLiveScanCancellation.*Folded' ./cmd/analyze
 step race go test -race -count=3 -run 'TestFoldedDirectoryFallbackCountsOnlyScannedContent' ./cmd/analyze
 step go go test ./cmd/... ./internal/...
