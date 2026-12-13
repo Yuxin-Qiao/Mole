@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/shirou/gopsutil/v4/disk"
-	"github.com/shirou/gopsutil/v4/host"
 )
 
 func TestPlanWatchRecoveryChild(t *testing.T) {
@@ -21,7 +20,6 @@ func TestPlanWatchRecoveryChild(t *testing.T) {
 		return
 	}
 	failure := errors.New("fixture all core groups failed during full collection")
-	collectHostInfoFunc = func() *host.InfoStat { return &host.InfoStat{} }
 	collectCPUFunc = func() (CPUStatus, error) { return CPUStatus{}, failure }
 	collectMemoryFunc = func() (MemoryStatus, error) { return MemoryStatus{}, failure }
 	diskPartitionsFunc = func(bool) ([]disk.PartitionStat, error) { return nil, failure }

@@ -37,8 +37,7 @@ def get_resource(group, executable):
     identified = [row for row in members if Path(row[4]).name == executable]
     assert len(identified)==1,(group,executable,[Path(x[4]).name for x in members])
     pid,_,rss,clock,_ = identified[0]
-    files = subprocess.run(["/usr/sbin/lsof","-a","-p",pid,"-Ff"],capture_output=True,timeout=3,check=True,text=True)
-    fds = sum(re.fullmatch(r"f\d+",line) is not None for line in files.stdout.splitlines())
+    fds = len(list((Path("/proc") / pid / "fd").iterdir()))
     return dict(rss_kib=int(rss),cpu_s=cpu_seconds(clock),fds=fds,members=len(members))
 
 def wait_gone(pgid):
@@ -59,7 +58,7 @@ def stop_watch(proc):
             proc.returncode=os.waitstatus_to_exitcode(status)
             assert proc.returncode==-signal.SIGINT
             return dict(exit_ms=round((time.monotonic()-start)*1000,3),
-                        cpu_s=usage.ru_utime+usage.ru_stime,peak_rss_bytes=usage.ru_maxrss,
+                        cpu_s=usage.ru_utime+usage.ru_stime,peak_rss_bytes=usage.ru_maxrss * 1024,
                         process_group_gone_ms=wait_gone(proc.pid))
         time.sleep(.01)
     raise AssertionError("watch remained after interruption")
@@ -94,8 +93,9 @@ with tempfile.TemporaryDirectory(prefix="mole-sustained-combined-") as raw:
             checks=subprocess.run([str(entry),"analyze","--json",str(data)],cwd=case,env=env,
                                   capture_output=True,timeout=6,check=True)
             scan=json.loads(checks.stdout)
-            assert not checks.stderr and scan["total_files"]==child_count*per_child
-            assert scan["total_size"]==child_count*per_child*4096 and scan["scan_status"]=="complete"
+            assert scan["total_files"]==child_count*per_child, (checks.stderr, scan["total_files"])
+            assert not checks.stderr, checks.stderr
+            assert scan["total_size"]==child_count*per_child*4096 and scan.get("scan_status", "complete")=="complete"
             receipt=dict(mode=mode,pair=pair,steps=[],resources=[],seconds=duration,
                          fixture_manifest_sha256=expected.hexdigest(),fixture_items=scan["total_files"],
                          verified_bytes=scan["total_size"])

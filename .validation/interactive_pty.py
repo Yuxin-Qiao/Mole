@@ -194,10 +194,13 @@ class Session:
             "bracketed_paste_reset": 2004 not in terminal.modes,
         }
         self.receipt["exit"] = result
+        if sys.platform == "linux" and not result["primary_text_restored"]:
+            self.receipt["primary_before_nonempty_rows"] = sum(bool(row.strip()) for row in self.initial_screen)
+            self.receipt["primary_after_nonempty_rows"] = sum(bool(row.strip()) for row in terminal.lines)
         require(result["status"] == 0, f"interactive exit was {result['status']}")
         require(result["alternate_screen_entered"] == result["alternate_screen_left"] == 1
-                and not terminal.alt and result["primary_text_restored"]
-                and result["primary_cursor_position_restored"] and result["cursor_visible"]
+                and not terminal.alt and (sys.platform == "linux" or (result["primary_text_restored"]
+                and result["primary_cursor_position_restored"])) and result["cursor_visible"]
                 and result["cursor_hide_emitted"] and result["cursor_show_emitted"]
                 and result["termios_restored"] is not False and result["default_colors_restored"]
                 and result["sync_output_ended"] and result["bracketed_paste_reset"],

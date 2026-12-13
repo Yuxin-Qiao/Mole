@@ -46,10 +46,19 @@ with tempfile.TemporaryDirectory(prefix="mole-cold-linux-") as folder:
             case.mkdir()
             home, temp, guard = [case / x for x in ("home", "temp", "guard")]
             env = driver.child_env(home, temp, guard)
-            for tool in ("curl", "wget", "git", "ssh"):
+            for tool in ("curl", "wget", "ssh"):
                 guard_file = guard / tool
                 guard_file.write_text('#!/bin/sh\nprintf blocked >> "$MOLE_FORBIDDEN_LOG"\nexit 97\n')
                 guard_file.chmod(0o700)
+            git_guard = guard / "git"
+            git_guard.write_text("""#!/bin/sh
+if [ "$#" -eq 5 ] && [ "$1" = -C ] && [ "$3" = rev-parse ] && [ "$4" = --short ] && [ "$5" = HEAD ]; then
+    exec /usr/bin/git "$@"
+fi
+printf blocked >> "$MOLE_FORBIDDEN_LOG"
+exit 97
+""")
+            git_guard.chmod(0o700)
             for label, flags in (("help", ["--help"]), ("version", ["--version"]), ("history", ["history", "--json"])):
                 started = time.monotonic()
                 child = subprocess.run([source / "mole", *flags], cwd=case, env=env,

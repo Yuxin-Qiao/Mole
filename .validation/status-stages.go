@@ -6,15 +6,13 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/shirou/gopsutil/v4/host"
 )
 
 func TestPlanStatusStagesWithSlowFullAndProcessRecovery(t *testing.T) {
-	savedCPU, savedProc, savedHost := collectCPUFunc, collectProcessesFunc, collectHostInfoFunc
+	savedCPU, savedProc := collectCPUFunc, collectProcessesFunc
 	t.Cleanup(func() {
-		collectCPUFunc, collectProcessesFunc, collectHostInfoFunc = savedCPU, savedProc, savedHost
+		collectCPUFunc, collectProcessesFunc = savedCPU, savedProc
 	})
-	collectHostInfoFunc = func() *host.InfoStat { return &host.InfoStat{} }
 	collectCPUFunc = func() (CPUStatus, error) { return CPUStatus{LogicalCPU: 2}, nil }
 	processCalls := 0
 	fault := errors.New("fixture process enumeration failed")
@@ -29,7 +27,6 @@ func TestPlanStatusStagesWithSlowFullAndProcessRecovery(t *testing.T) {
 		return processSample{parentsAvailable: true}, nil
 	}
 	collector := NewCollector(ProcessWatchOptions{})
-	collector.skipTUIUnused = true
 	m := model{collector: collector, catHidden: true, width: 132, height: 44}
 	started := time.Now()
 	if m.View().Content != "Loading..." {

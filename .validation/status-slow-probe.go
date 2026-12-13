@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/shirou/gopsutil/v4/disk"
-	"github.com/shirou/gopsutil/v4/host"
 	gnet "github.com/shirou/gopsutil/v4/net"
 )
 
@@ -18,8 +17,6 @@ func TestPlanStatusSlowProbeMatrix(t *testing.T) {
 	savedPartitions, savedUsage := diskPartitionsFunc, diskUsageFunc
 	savedNet, savedProc := ioCountersFunc, collectProcessesFunc
 	savedCPU, savedMem := collectCPUFunc, collectMemoryFunc
-	savedHost := collectHostInfoFunc
-	collectHostInfoFunc = func() *host.InfoStat { return &host.InfoStat{} }
 	for _, key := range []string{"https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"} {
 		t.Setenv(key, "")
 	}
@@ -28,7 +25,6 @@ func TestPlanStatusSlowProbeMatrix(t *testing.T) {
 		diskPartitionsFunc, diskUsageFunc = savedPartitions, savedUsage
 		ioCountersFunc, collectProcessesFunc = savedNet, savedProc
 		collectCPUFunc, collectMemoryFunc = savedCPU, savedMem
-		collectHostInfoFunc = savedHost
 	})
 	for _, name := range []string{"disk", "gpu", "battery", "network", "process"} {
 		t.Run(name, func(t *testing.T) {
@@ -93,7 +89,6 @@ func TestPlanStatusSlowProbeMatrix(t *testing.T) {
 			collectMemoryFunc = func() (MemoryStatus, error) { return MemoryStatus{Total: 8 << 30}, nil }
 
 			c := NewCollector(ProcessWatchOptions{})
-			c.skipTUIUnused = true
 			c.cachedNetIPs = map[string]string{}
 			c.lastNetIPAt = time.Now()
 			faultPhase = "failure"
