@@ -6,7 +6,7 @@ export GOMODCACHE="$(go env GOMODCACHE)"
 export HOME="$(mktemp -d)" TMPDIR="$(mktemp -d)"
 unset XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
 mkdir -p "$out"
-{ uname -sm; go version; git rev-parse HEAD^^; } > "$out/platform.txt"
+{ uname -sm; go version; git rev-parse HEAD^^^; } > "$out/platform.txt"
 failed=0
 step() {
     local label=$1 code=0
@@ -18,8 +18,11 @@ step() {
 step build make "GOARCH=$(go env GOHOSTARCH)" build
 cp .validation/analyze-filter-surge.go cmd/analyze/plan_filter_test.go
 cp .validation/analyze-navigation-heap.go cmd/analyze/plan_heap_test.go
+cp .validation/analyze-vanished.go cmd/analyze/plan_vanished_test.go
+step vanished go test -v -count=3 -run '^TestPlanFoldedDirectoryVanishesAfterEnumeration$' ./cmd/analyze
 step filter go test -v -count=3 -run '^TestPlanWideLiveFilterAndStaleResult$' ./cmd/analyze
 step heap go test -v -count=3 -run '^TestPlanNavigationHeapPlateau$' ./cmd/analyze
+step resource-check bash -c 'ulimit -Sn 64; go test -v -count=3 -run "Test.*(ScanPathConcurrentWarmsChildCache|LiveScanCancellationStops.*Folded|FoldedDirectoryFallbackCounts)" ./cmd/analyze'
 step cache go test -v -count=3 -run 'Test.*(OverviewSnapshotAcrossProcesses|LoadCacheFromDisk|LoadStaleCacheFromDisk|DirectoryVersion|Cache.*Mtime)' ./cmd/analyze
 step cache-cross-process python3 .validation/analyze_cross_process_cache.py "$PWD"
 step pty-matrix python3 .validation/real_pty_matrix.py .validation/interactive_pty.py "$PWD"
