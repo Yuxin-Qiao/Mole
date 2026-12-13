@@ -5,7 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestPlanNavigationHeapPlateau(t *testing.T) {
@@ -32,6 +34,7 @@ func TestPlanNavigationHeapPlateau(t *testing.T) {
 	if m.path != root || len(m.entries) != 20 {
 		t.Fatalf("root listing path=%s rows=%d", m.path, len(m.entries))
 	}
+	var cold, warm []time.Duration
 	cacheEnd := 0
 	maximumRows := 0
 	sample := func(visit int) {
@@ -49,6 +52,17 @@ func TestPlanNavigationHeapPlateau(t *testing.T) {
 		}
 		cacheEnd = len(m.cache)
 		maximumRows = max(maximumRows, entries)
+		fd, fdErr := os.ReadDir("/proc/self/fd")
+		tasks, taskErr := os.ReadDir("/proc/self/task")
+		status, procErr := os.ReadFile("/proc/self/status")
+		if fdErr != nil || taskErr != nil || procErr != nil {
+			t.Fatalf("cannot sample process resources: %v %v %v", fdErr, taskErr, procErr)
+		}
+		for line := range strings.Lines(string(status)) {
+			if strings.HasPrefix(line, "VmRSS:") {
+				t.Logf("resources visits=%d fd=%d threads=%d %s", visit, len(fd), len(tasks), strings.TrimSpace(line))
+			}
+		}
 		t.Logf("visits=%d live_objects=%d live_bytes=%d heap_before_gc=%d cache_dirs=%d cached_rows=%d goroutines=%d",
 			visit, after.HeapObjects, after.HeapAlloc, before.HeapAlloc, cacheEnd, entries, runtime.NumGoroutine())
 	}
@@ -56,6 +70,7 @@ func TestPlanNavigationHeapPlateau(t *testing.T) {
 	for i := range 100 {
 		want := filepath.Join(root, fmt.Sprintf("dir-%02d", i%20))
 		m.selectEntryPath(want)
+		started := time.Now()
 		child, cmd := m.enterSelectedDir()
 		m = child.(model)
 		for pass := 0; cmd != nil && m.scanning && pass < 3; pass++ {
@@ -69,6 +84,12 @@ func TestPlanNavigationHeapPlateau(t *testing.T) {
 		if m.path != want || len(m.entries) != 110 || m.scanning {
 			t.Fatalf("visit %d path=%s rows=%d scanning=%v", i, m.path, len(m.entries), m.scanning)
 		}
+		elapsed := time.Since(started)
+		if i < 20 {
+			cold = append(cold, elapsed)
+		} else {
+			warm = append(warm, elapsed)
+		}
 		parent, _ := m.goBack()
 		m = parent.(model)
 		if m.path != root || m.selectedEntryPath() != want {
@@ -78,6 +99,9 @@ func TestPlanNavigationHeapPlateau(t *testing.T) {
 			sample(i + 1)
 		}
 	}
+	time.Sleep(500 * time.Millisecond)
+	sample(101)
+	t.Logf("navigation cold=%v warm=%v", cold, warm)
 	if cacheEnd != 21 || maximumRows != 2220 {
 		t.Fatalf("unexpected retention: cache=%d rows=%d", cacheEnd, maximumRows)
 	}
