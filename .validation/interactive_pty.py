@@ -199,8 +199,8 @@ class Session:
             self.receipt["primary_after_nonempty_rows"] = sum(bool(row.strip()) for row in terminal.lines)
         require(result["status"] == 0, f"interactive exit was {result['status']}")
         require(result["alternate_screen_entered"] == result["alternate_screen_left"] == 1
-                and not terminal.alt and (sys.platform == "linux" or (result["primary_text_restored"]
-                and result["primary_cursor_position_restored"])) and result["cursor_visible"]
+                and not terminal.alt and result["primary_text_restored"]
+                and result["primary_cursor_position_restored"] and result["cursor_visible"]
                 and result["cursor_hide_emitted"] and result["cursor_show_emitted"]
                 and result["termios_restored"] is not False and result["default_colors_restored"]
                 and result["sync_output_ended"] and result["bracketed_paste_reset"],
@@ -382,6 +382,8 @@ def make_entrypoint(source, bins, destination):
     (destination / "bin").mkdir(parents=True)
     for name in ("mo", "mole", "bin/analyze.sh", "bin/status.sh"):
         shutil.copy2(source / name, destination / name)
+    if (source / "VERSION").is_file():
+        shutil.copy2(source / "VERSION", destination / "VERSION")
     (destination / "lib").symlink_to(source / "lib", target_is_directory=True)
     for command in ("analyze", "status"):
         (destination / "bin" / f"{command}-go").symlink_to(bins / f"{command}-go")

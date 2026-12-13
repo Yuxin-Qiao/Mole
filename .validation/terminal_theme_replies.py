@@ -83,7 +83,8 @@ with tempfile.TemporaryDirectory(prefix="mole-theme-probe-") as raw:
                 active.finish(b"q")
             assert not (scratch/"forbidden-exec").exists()
             ctrl=re.compile(rb"[\x1b\x00-\x08\x0e-\x1f]")
-            json_run=subprocess.run(args+["--json"], env=env, cwd=case, capture_output=True,
+            json_args = args[:2] + ["--json"] + args[2:]
+            json_run=subprocess.run(json_args, env=env, cwd=case, capture_output=True,
                                     stdin=subprocess.DEVNULL, timeout=30, check=True)
             assert not ctrl.search(json_run.stdout) and isinstance(json.loads(json_run.stdout),dict)
             receipt["json_no_controls"]=True

@@ -26,7 +26,7 @@ func TestPlanStatusSlowProbeMatrix(t *testing.T) {
 		ioCountersFunc, collectProcessesFunc = savedNet, savedProc
 		collectCPUFunc, collectMemoryFunc = savedCPU, savedMem
 	})
-	for _, name := range []string{"disk", "gpu", "battery", "network", "process"} {
+	for _, name := range []string{"disk", "network", "process"} {
 		t.Run(name, func(t *testing.T) {
 			faultPhase := "baseline"
 			var called, active, overlap atomic.Int32

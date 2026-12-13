@@ -25,7 +25,7 @@ class TerminalWithBackTab(driver.Terminal):
             count = int(params or "1") or 1
             column = ((min(self.x,self.columns-1)-1)//8 - (count-1))*8
             self.move(max(column,0),self.y)
-            return
+            return b""
         return super().csi(params, intermediate, final)
 
 driver.Terminal = TerminalWithBackTab
