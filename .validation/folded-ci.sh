@@ -46,6 +46,24 @@ step go go test ./cmd/... ./internal/...
 step vet go vet ./...
 step shellcheck shellcheck -x mole mo install.sh bin/*.sh lib/*/*.sh scripts/*.sh
 step bats bats tests/
+(
+    set -e
+    cd "$base"
+    # The injected test is for the red replay only.
+    rm -f cmd/analyze/folded_fallback_test.go
+)
+base_step() {
+    local name=$1
+    shift
+    step "base-$name" bash -c 'base=$1; shift; cd "$base" && exec "$@"' _ "$base" "$@"
+}
+base_step build make "GOARCH=$(go env GOHOSTARCH)" build
+base_step go go test ./cmd/... ./internal/...
+base_step vet go vet ./...
+base_step shellcheck shellcheck -x mole mo install.sh bin/*.sh lib/*/*.sh scripts/*.sh
+base_step bats bats tests/
+base_step analyze-pty python3 "$origin/.validation/analyze_quiet_pty_replay.py" "$base"
+base_step tui-pty python3 "$origin/.validation/tui_terminal_replay.py" "$base"
 step analyze-pty python3 .validation/analyze_quiet_pty_replay.py "$origin"
 step tui-pty python3 .validation/tui_terminal_replay.py "$origin"
 
