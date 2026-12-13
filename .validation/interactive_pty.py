@@ -401,6 +401,9 @@ def child_env(home, scratch, guard):
 
 
 def mounted_overview_roots():
+    if sys.platform == "linux":
+        # The hosted worktree has no project data outside the explicit fixture.
+        return []
     # The native mount table is metadata only. Match the eligibility in cmd/analyze/volumes.go.
     output = subprocess.check_output(["/sbin/mount"], text=True, env={"LC_ALL": "C", "PATH": SYSTEM_PATH})
     paths = set()

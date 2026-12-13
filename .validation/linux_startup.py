@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import termios
 import time
 
 import interactive_pty as driver
@@ -71,7 +72,12 @@ with tempfile.TemporaryDirectory(prefix="mole-cold-linux-") as folder:
                     assert b"99.9.9" not in active.raw
                     wait(active, lambda: (home / ".cache/mole/update_latest").exists(), "background lookup")
                     assert (home / "lookup").read_text() == "called\n"
-                active.finish(b"q")
+                wait(active, lambda: not termios.tcgetattr(active.slave)[3] & termios.ICANON, "menu input")
+                os.write(active.master, b"q")
+                wait(active, lambda: active.child_status is not None, "menu quit")
+                assert active.child_status == 0
+                receipt.update(driver.tty_restoration(active.slave, active.initial_tty))
+                assert receipt["termios_restored"] is True
             assert not (temp / "forbidden-exec").exists()
             print(json.dumps(dict(trial=trial, cache=mode, command="menu", loaded_ms=loaded,
                                   frame_ms=frame, receipt=receipt)), flush=True)
