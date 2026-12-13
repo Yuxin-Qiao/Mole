@@ -22,8 +22,10 @@ with tempfile.TemporaryDirectory(prefix="mole-headless-status-") as temp:
         "PATH": os.environ["PATH"], "TERM": "dumb", "HOME": str(home), "TMPDIR": temp,
         "XDG_CONFIG_HOME": str(home / ".config"), "XDG_CACHE_HOME": str(home / ".cache"),
         "XDG_STATE_HOME": str(home / ".local/state"), "XDG_DATA_HOME": str(home / ".local/share"),
-        "GOMAXPROCS": "1", "MOLE_TEST_NO_AUTH": "1",
+        "MOLE_TEST_NO_AUTH": "1",
     }
+    if "GOMAXPROCS" in os.environ:
+        env["GOMAXPROCS"] = os.environ["GOMAXPROCS"]
     for mode in ("idle", "watch"):
         argv = ([str(options.binary.resolve()), "--watch", "--interval", "1s"]
                 if mode == "watch" else ["/bin/sleep", str(options.duration + 10)])
