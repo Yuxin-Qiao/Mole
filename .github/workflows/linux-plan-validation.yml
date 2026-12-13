@@ -1,0 +1,49 @@
+name: Linux plan validation
+on:
+  push:
+    branches: [codex/linux-native-plan-20261213]
+permissions:
+  contents: read
+jobs:
+  replay:
+    name: Plan replay (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Prepare runner tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bats gawk shellcheck sqlite3
+          go mod download
+      - name: Run isolated replay
+        run: |
+          mkdir -p "$RUNNER_TEMP/mole-plan-evidence"
+          (cd .validation && sha256sum -c inputs.sha256)
+          bash .validation/linux-native-replay.sh "$PWD" "$RUNNER_TEMP/mole-plan-evidence"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: linux-plan-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/mole-plan-evidence/mole-linux-*/*.log
+            ${{ runner.temp }}/mole-plan-evidence/mole-linux-*/*.rc
+            ${{ runner.temp }}/mole-plan-evidence/mole-linux-*/platform.txt
+            ${{ runner.temp }}/mole-plan-evidence/mole-linux-*/commit
+          if-no-files-found: warn
+          retention-days: 2

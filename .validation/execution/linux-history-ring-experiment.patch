@@ -1,0 +1,18 @@
+--- a/bin/history.sh
++++ b/bin/history.sh
+@@ -36,11 +36,11 @@
+ # holds about 47,000 operations, and appending them all took most of 1.8 s.
+ history_keep_newest() {
+     LC_ALL=C awk -v n="$1" '
+-        substr($0, 1, 2) == "S\t" { s[++ns] = $0; next }
+-        substr($0, 1, 2) == "O\t" { o[++no] = $0; next }
++        substr($0, 1, 2) == "S\t" { s[ns++ % n] = $0; next }
++        substr($0, 1, 2) == "O\t" { o[no++ % n] = $0; next }
+         END {
+-            for (i = (ns > n ? ns - n + 1 : 1); i <= ns; i++) print s[i]
+-            for (i = (no > n ? no - n + 1 : 1); i <= no; i++) print o[i]
++            for (i = (ns > n ? ns - n : 0); i < ns; i++) print s[i % n]
++            for (i = (no > n ? no - n : 0); i < no; i++) print o[i % n]
+         }'
+ }
+ 
