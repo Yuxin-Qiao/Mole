@@ -1,0 +1,52 @@
+name: Linux plan portability
+on:
+  push:
+    branches: [codex/linux-plan-portability-20261213]
+permissions:
+  contents: read
+jobs:
+  portability:
+    name: Calibration, profile and btrfs (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Prepare receipts
+        run: mkdir -p "$RUNNER_TEMP/mole-receipts"
+      - name: Profile and calibration
+        run: |
+          set -o pipefail
+          { uname -sm; go version; findmnt -no FSTYPE --target "$PWD"; cat /sys/fs/cgroup/{cpu.max,memory.max}; } | tee "$RUNNER_TEMP/mole-receipts/host.txt"
+          python3 .validation/host_fixture_preflight.py | tee "$RUNNER_TEMP/mole-receipts/preflight.log"
+          python3 .validation/calibrate_followup.py | tee "$RUNNER_TEMP/mole-receipts/calibration.log"
+          python3 .validation/scheduler_probe.py | tee "$RUNNER_TEMP/mole-receipts/scheduler.log"
+          cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
+          (ulimit -n 64; taskset -c "$cpu" python3 .validation/scheduler_probe.py) | tee "$RUNNER_TEMP/mole-receipts/scheduler-affinity-fd64.log"
+      - name: Exercise real mounted btrfs subvolumes
+        if: always()
+        run: |
+          set -o pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends btrfs-progs
+          make "GOARCH=$(go env GOHOSTARCH)" build
+          bash .validation/btrfs-subvol.sh 2>&1 | tee "$RUNNER_TEMP/mole-receipts/btrfs-subvol.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: linux-portability-${{ matrix.arch }}
+          path: ${{ runner.temp }}/mole-receipts/
+          retention-days: 2
