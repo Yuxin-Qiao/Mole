@@ -30,13 +30,13 @@ step() {
     printf '%s\n' "$rc" >"$out/$name.rc"
     [[ $rc == 0 ]] || overall=1
 }
-step fixture-preflight 30s python3 "$pack_dir/execution/host_fixture_preflight.py"
+step fixture-preflight 30s python3 "$pack_dir/host_fixture_preflight.py"
 step build 300s make "GOARCH=$arch" build
-step analyze-directory-cache 180s python3 "$pack_dir/execution/analyze_cross_process_cache.py" "$PWD"
+step analyze-directory-cache 180s python3 "$pack_dir/analyze_cross_process_cache.py" "$PWD"
 step go 600s go test ./cmd/... ./internal/...
 step shellcheck 180s shellcheck -x mole mo install.sh bin/*.sh lib/*/*.sh scripts/*.sh
 step bats 1200s bats tests/
-cp "$pack_dir/execution/linux-folded-holdout-fixture.go" cmd/analyze/zz_plan_linux_folded_test.go
+cp "$pack_dir/linux-folded-holdout-fixture.go" cmd/analyze/zz_plan_linux_folded_test.go
 before_baseline=$overall
 step folded-baseline 120s go test -v -count=3 -run '^TestPlanLinuxFoldedMixedIO$' ./cmd/analyze
 if ! grep -q -- 'FAIL: TestPlanLinuxFoldedMixedIO/fallback' "$out/folded-baseline.log"; then
@@ -45,8 +45,8 @@ else
     # Preserve the expected baseline failure separately.
     overall=$before_baseline
 fi
-git apply --check "$pack_dir/execution/linux-folded-fallback-candidate.patch"
-git apply "$pack_dir/execution/linux-folded-fallback-candidate.patch"
+git apply --check "$pack_dir/linux-folded-fallback-candidate.patch"
+git apply "$pack_dir/linux-folded-fallback-candidate.patch"
 step folded-candidate 120s go test -v -count=3 -run '^TestPlanLinuxFoldedMixedIO$' ./cmd/analyze
 step candidate-go 600s go test ./cmd/... ./internal/...
 exit "$overall"
