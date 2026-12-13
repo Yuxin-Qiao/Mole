@@ -5,6 +5,8 @@ origin=$PWD
 mkdir -p "$out"
 tmp=$(mktemp -d /tmp/mole-folded-ci.XXXXXX)
 mkdir "$tmp/home" "$tmp/scratch" "$tmp/bin"
+module_cache=$(go env GOMODCACHE)
+export GOMODCACHE="$module_cache"
 export HOME="$tmp/home" TMPDIR="$tmp/scratch" BATS_TMPDIR="$tmp/scratch"
 export TERM=xterm-256color MOLE_TEST_NO_AUTH=1 GOTOOLCHAIN=local GOPROXY=off
 unset XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
@@ -14,7 +16,7 @@ sudo_path=$(command -v sudo)
 printf '#!/bin/sh\nexit 126\n' >"$tmp/bin/sudo"
 chmod 700 "$tmp/bin/sudo"
 export PATH="$tmp/bin:$PATH"
-{ uname -sm; go version; go env GOOS GOARCH; git rev-parse HEAD^ HEAD^^; } > "$out/platform.txt"
+{ uname -sm; go version; go env GOOS GOARCH; git rev-parse cf8f9f8b642e381fa4b341ac7d84d4e216b9003a bd988ac6c3cd0bbb73b3cb788a93d5a537ea96cf; } > "$out/platform.txt"
 rc=0
 step() {
     local name=$1 code=0
@@ -24,7 +26,7 @@ step() {
     if [[ "$code" != 0 ]]; then rc=1; fi
 }
 base=$(mktemp -d "${RUNNER_TEMP:?}/mole-folded-base.XXXXXX")
-git archive HEAD^^ | tar -x -C "$base"
+git archive bd988ac6c3cd0bbb73b3cb788a93d5a537ea96cf | tar -x -C "$base"
 cp cmd/analyze/folded_fallback_test.go "$base/cmd/analyze/"
 if (cd "$base" && go test -count=3 -run '^TestFoldedDirectoryFallbackCountsOnlyScannedContent$' ./cmd/analyze) >"$out/baseline.log" 2>&1; then
     printf '1\n' >"$out/baseline.rc"
