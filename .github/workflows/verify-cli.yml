@@ -70,10 +70,10 @@ jobs:
         shell: pwsh
         if: always()
         run: ./probes/verify.ps1
-      - name: Launcher, terminal and collector
+      - name: Launcher and terminal
         if: always()
         run: |
-          python -m pip install --only-binary=:all: pywinpty psutil
+          python -m pip install --only-binary=:all: pywinpty==3.1.2 psutil==7.2.2
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python probes/console.py
       - name: Native Windows collector
