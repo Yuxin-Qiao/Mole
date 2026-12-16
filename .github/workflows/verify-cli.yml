@@ -1,0 +1,81 @@
+name: CLI verification
+on:
+  push:
+    branches: [codex/mole-verify-1216]
+permissions:
+  contents: read
+env:
+  MOLE_TEST_NO_AUTH: '1'
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 93b012fa73b20eef2b9d07dcd98c571665746655
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - run: |
+          test "$(uname -m)" = x86_64
+          go version
+          stat -f -c %T .
+          go test -v ./cmd/analyze -run Folded -bench '^BenchmarkFoldedDirectory$' -benchtime=3x | tee "$RUNNER_TEMP/bench"
+          grep 'packages=1000/full' "$RUNNER_TEMP/bench"
+        shell: bash
+  plist:
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 probes/plist_cases.py
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: tw93/Mole
+          ref: 320189a5b32bddf38b21fa3228ee62157c24cd70
+          path: win
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Model events
+        working-directory: win
+        run: |
+          Copy-Item ../probes/events.go cmd/analyze/verification_test.go
+          go test -v ./cmd/analyze -run 'TestVerification|TestFailedScanDropsPreviousListing|TestPartialRecycleNoticeSurvivesRescan|TestLiveScanRejects'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Remove-Item cmd/analyze/verification_test.go
+      - name: Build local package
+        working-directory: win
+        if: always()
+        run: ./scripts/build-release.ps1 -SkipTests
+      - name: Windows PowerShell
+        shell: powershell
+        if: always()
+        run: ./probes/verify.ps1
+      - name: PowerShell 7
+        shell: pwsh
+        if: always()
+        run: ./probes/verify.ps1
+      - name: Launcher, terminal and collector
+        if: always()
+        run: |
+          python -m pip install --only-binary=:all: pywinpty psutil
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python probes/console.py
+      - name: Native Windows collector
+        if: always()
+        run: python probes/collector.py
