@@ -19,26 +19,29 @@ for version, host in [(5, 'powershell.exe'), (7, 'pwsh.exe')]:
         assert run.returncode == 0, run.stderr[:250]
         validate(run.stdout.decode('utf-8-sig'))
     # A silent ConPTY does not answer terminal queries. No keyboard input is sent.
-    proc = PtyProcess.spawn([str(folder/'package'/'mo.exe'), *args], cwd=str(base), dimensions=(45,250))
-    data = []
-    def read():
-        try:
-            while True:
-                part=proc.read(4096)
-                if not part:break
-                data.append(part)
-        except EOFError:pass
-    thread=threading.Thread(target=read, daemon=True)
-    thread.start()
-    thread.join(35)
-    if thread.is_alive():
-        proc.close(force=True)
-        raise TimeoutError('silent terminal')
-    import re
-    raw=''.join(data)
-    assert not re.search(r'\x1b\](10|11);\?',raw)
-    plain=re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07','',raw)
-    print('ConPTY framing',len(raw),ascii(plain[:110]),proc.exitstatus,flush=True)
-    validate(plain.strip())
-    assert proc.exitstatus == 0
-    print('ConPTY passed',version,proc.exitstatus)
+    os.environ['PATH'] = str(installed) + os.pathsep + os.environ['PATH']
+    for command in ([str(folder/'package'/'mo.exe'), *args],
+                    [os.environ['COMSPEC'], '/d', '/c', 'mo.cmd', *args]):
+        proc = PtyProcess.spawn(command, cwd=str(base), dimensions=(45,250))
+        data = []
+        def read():
+            try:
+                while True:
+                    part=proc.read(4096)
+                    if not part:break
+                    data.append(part)
+            except EOFError:pass
+        thread=threading.Thread(target=read, daemon=True)
+        thread.start()
+        thread.join(35)
+        if thread.is_alive():
+            proc.close(force=True)
+            raise TimeoutError('silent terminal')
+        import re
+        raw=''.join(data)
+        assert not re.search(r'\x1b\](10|11);\?',raw)
+        plain=re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]|\x1b\]0;[^\x07\x1b]*(?:\x07|\x1b\\)','',raw)
+        print('ConPTY framing',len(raw),ascii(plain[:110]),proc.exitstatus,flush=True)
+        validate(plain.strip())
+        assert proc.exitstatus == 0
+        print('ConPTY passed',version,proc.exitstatus)
