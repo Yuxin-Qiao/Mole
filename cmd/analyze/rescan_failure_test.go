@@ -315,3 +315,67 @@ func TestWindowResizeReclampsEntryAndLargeScrollOffsets(t *testing.T) {
 		t.Fatalf("expected large-file offset clamped to 0 after growing terminal, got %d", m.largeOffset)
 	}
 }
+
+func TestLateResultCannotRestoreFailedListingDuringRetry(t *testing.T) {
+	dir := t.TempDir()
+	m := newPopulatedDirModel(dir)
+	m.scanning = true
+	oldID, _ := m.newLiveScanRequest()
+	defer m.cancelLiveScan()
+	m.multiSelected[m.entries[0].Path] = true
+	m.largeMultiSelected[m.largeFiles[0].Path] = true
+	old := scanResultMsg{
+		id:   oldID,
+		path: dir,
+		result: scanResult{
+			Entries:    m.entries,
+			LargeFiles: m.largeFiles,
+			TotalSize:  m.totalSize,
+			TotalFiles: m.totalFiles,
+			State:      scanComplete,
+		},
+	}
+	send := func(msg scanResultMsg) {
+		t.Helper()
+		next, _ := m.Update(msg)
+		m = next.(model)
+	}
+	assertEmpty := func() {
+		t.Helper()
+		_, cached := m.cache[dir]
+		if cached || m.totalSize != 0 || m.totalFiles != 0 || len(m.entriesAll)+len(m.entries)+len(m.largeFilesAll)+len(m.largeFiles) != 0 {
+			t.Fatalf("unexpected listing: cached=%v size=%d files=%d rows=%d large=%d", cached, m.totalSize, m.totalFiles, len(m.entries), len(m.largeFiles))
+		}
+		if len(m.multiSelected)+len(m.largeMultiSelected) != 0 || m.deleteConfirm || m.deleteTarget != nil {
+			t.Fatal("stale selection survived a failed scan")
+		}
+	}
+
+	currentID, _ := m.newLiveScanRequest()
+	send(scanResultMsg{id: currentID, path: dir, err: os.ErrPermission})
+	if m.scanning || m.scanErr == "" || m.scanState != scanUnavailable {
+		t.Fatal("control: current failure did not invalidate the listing")
+	}
+	assertEmpty()
+	send(old)
+	assertEmpty()
+
+	// The path alone cannot distinguish this retry from the old result.
+	m.scanning = true
+	retryID, _ := m.newLiveScanRequest()
+	send(old)
+	assertEmpty()
+	if !m.scanning || m.liveScanID != retryID {
+		t.Fatal("old result cancelled the retry")
+	}
+
+	// A current result must still be accepted. Keep this model-only test
+	// independent of background overview writes by using a partial result.
+	fresh := dirEntry{Name: "fresh", Path: filepath.Join(dir, "fresh"), Size: 42}
+	send(scanResultMsg{id: retryID, path: dir, result: scanResult{
+		Entries: []dirEntry{fresh}, TotalSize: 42, TotalFiles: 1, State: scanPartial,
+	}})
+	if m.scanning || m.scanErr != "" || len(m.entries) != 1 || m.entries[0].Path != fresh.Path || m.totalSize != 42 || m.totalFiles != 1 {
+		t.Fatal("control: retry did not publish its own result")
+	}
+}
