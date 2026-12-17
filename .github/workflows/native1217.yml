@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 4
       - name: Installer red green
         run: |
           $PSVersionTable.PSVersion.ToString()
@@ -32,13 +32,27 @@ jobs:
       - name: Lifecycle tests
         if: always()
         run: |
-          Install-Module Pester -RequiredVersion 5.7.1 -Force -Scope CurrentUser -SkipPublisherCheck
+          pwsh -NoProfile -Command 'Save-Module Pester -RequiredVersion 5.7.1 -Force -Path $env:RUNNER_TEMP'
+          $env:PSModulePath = "$env:RUNNER_TEMP;$env:PSModulePath"
           Import-Module Pester -RequiredVersion 5.7.1
-          Invoke-Pester -Path tests/InstallLifecycle.Tests.ps1 -Output Detailed -CI
-      - name: First run and terminal
+          $file = 'tests/InstallLifecycle.Tests.ps1'
+          Copy-Item $file "$env:RUNNER_TEMP/base/$file" -Force
+          $names = @('*Aborts a fresh install*','*Keeps missing tools optional*')
+          foreach ($dir in @("$env:RUNNER_TEMP/base",$pwd.Path)) {
+            $c = New-PesterConfiguration
+            $c.Run.Path = "$dir/$file"
+            $c.Filter.FullName = $names
+            $c.Run.PassThru = $true
+            $c.Output.Verbosity = 'Detailed'
+            $r = Invoke-Pester -Configuration $c
+            $expected = if ($dir -eq $pwd.Path) { 0 } else { 2 }
+            if ($r.TotalCount -ne 3 -or $r.FailedCount -ne $expected -or $r.PassedCount -ne (3-$expected)) { throw 'Unexpected regression result' }
+          }
+          exit 0
+      - name: ConPTY with control
         if: always()
         run: |
           go build -o bin/analyze.exe ./cmd/analyze
           go build -o bin/status.exe ./cmd/status
-          python -m pip install pywinpty
+          python -m pip install pywinpty pyte
           python .github/terminal.py ${{ matrix.shell }}

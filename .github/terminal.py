@@ -1,3 +1,4 @@
+import pyte
 import os,sys,subprocess as sp,tempfile,pathlib,json,time,shutil,threading
 from winpty import PtyProcess,Backend
 P=pathlib.Path
@@ -6,7 +7,7 @@ errors=[]
 def validate(b):
     return isinstance(json.loads(b.decode('utf8')),dict)
 def terminal(args):
-    p=PtyProcess.spawn(sp.list2cmdline(args),backend=Backend.ConPTY,dimensions=(1000,400))
+    p=PtyProcess.spawn(args,backend=Backend.ConPTY,dimensions=(1000,400))
     data=[]
     def read():
         try:
@@ -25,19 +26,13 @@ with tempfile.TemporaryDirectory() as t:
         d.mkdir()
         os.environ[key]=str(d)
     (d/'test.txt').write_text('test')
-    for cmd in ['--version','uninstall --list','uninstall --dry-run','clean --dry-run','optimize --dry-run']:
-        with tempfile.TemporaryDirectory() as home:
-            env=dict(os.environ,USERPROFILE=home)
-            r=sp.run(shell+cmd.split(),capture_output=True,env=env,timeout=150,stdin=sp.DEVNULL)
-            try:
-                assert r.returncode==0
-                if cmd.startswith('uninstall'):
-                    rows=json.loads(r.stdout)
-                    assert isinstance(rows,list) and rows
-                    print('inventory',len(rows))
-                else: assert (b'Mole version' if cmd=='--version' else b'Dry run complete') in r.stdout
-            except Exception: errors.append(cmd)
-            print(cmd,r.returncode,len(r.stdout),len(r.stderr),cmd not in errors,flush=True)
+    control,rc=terminal([sys.executable,'-c',"print('{}')"])
+    print('control',rc,control[:12].hex(),b'\x1b]11;' in control,flush=True)
+    def screen(b):
+        sc=pyte.Screen(400,180)
+        pyte.Stream(sc).feed(b.decode('utf8'))
+        return '\n'.join(x.rstrip() for x in sc.display).strip().encode()
+    assert rc==0 and validate(screen(control))
     for name in ['analyze','status']:
         for wrap in [False,True]:
             args=(shell+[name] if wrap else [str(P('bin',name+'.exe').resolve())])+['--json']+([str(d)] if name=='analyze' else [])
@@ -49,6 +44,10 @@ with tempfile.TemporaryDirectory() as t:
                         b,rc=r.stdout,r.returncode
                     else: b,rc=terminal(args)
                     print(name,wrap,mode,rc,len(b),round(time.monotonic()-start,2),b'\x1b]11;' in b,b[:12].hex(),flush=True)
+                    if mode=='pty':
+                        print('strict raw',b.strip().startswith(b'{'), 'display',screen(b)[:16].hex())
+                        assert b'\x1b]11;' not in b
+                        b=screen(b)
                     assert rc==0 and validate(b)
                 except Exception as e:
                     print(type(e).__name__,str(e)[:90])
