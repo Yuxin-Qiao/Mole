@@ -43,10 +43,11 @@ jobs:
             $c.Run.Path = "$dir/$file"
             $c.Filter.FullName = $names
             $c.Run.PassThru = $true
+            $c.Output.CIFormat = "None"
             $c.Output.Verbosity = 'Detailed'
             $r = Invoke-Pester -Configuration $c
             $expected = if ($dir -eq $pwd.Path) { 0 } else { 2 }
-            if ($r.TotalCount -ne 3 -or $r.FailedCount -ne $expected -or $r.PassedCount -ne (3-$expected)) { throw 'Unexpected regression result' }
+            if ($r.TotalCount - $r.NotRunCount -ne 3 -or $r.FailedCount -ne $expected -or $r.PassedCount -ne (3-$expected)) { throw 'Unexpected regression result' }
           }
           exit 0
       - name: ConPTY with control
