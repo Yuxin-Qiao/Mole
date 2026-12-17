@@ -3032,3 +3032,24 @@ EOF
     [[ "$output" != *"was refused"* ]] || return 1
     [ -z "$(find "$caches" -name '.mole-write-check.*' -print -quit)" ]
 }
+
+@test "clean dry-run shows candidates and fails when the preview list is read-only" {
+    local fixture="$BATS_TEST_TMPDIR/readonly" cache preview
+    cache="$fixture/Library/Caches/ordinary-app"
+    preview="$fixture/.config/mole/clean-list.txt"
+    mkdir -p "$cache" "$fixture/.config/mole"
+    dd if=/dev/zero of="$cache/item" bs=1024 count=2048 2> /dev/null
+    touch -t 202001010000 "$cache/item" "$cache"
+    echo previous > "$preview"
+    chmod 444 "$preview"
+    set_mock_sudo_uncached "$fixture"
+    set_mock_host_toolchains "$fixture"
+    run env HOME="$fixture" MOLE_TEST_MODE=0 MOLE_TEST_NO_AUTH=1 \
+        PATH="$TEST_MOCK_BIN:$MOCK_TOOLCHAIN_BIN:$PATH" "$PROJECT_ROOT/mole" clean --dry-run
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"User app cache"* ]] || return 1
+    [[ "$output" == *"Cleanup preview list was not updated"* ]] || return 1
+    [[ "$output" != *"Detailed file list:"* ]] || return 1
+    [ "$(cat "$preview")" = previous ]
+    [ -f "$cache/item" ]
+}

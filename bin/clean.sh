@@ -51,6 +51,7 @@ MOLE_USER_HOME="$(get_invoking_home)"
 
 load_mole_whitelist "$MOLE_USER_HOME" || exit 1
 
+CLEAN_PREVIEW_WRITE_FAILED=false
 CLEAN_PREVIEW_FINAL_FILE="$MOLE_USER_HOME/.config/mole/clean-list.txt"
 CLEAN_PREVIEW_STAGING_FILE=""
 CLEAN_PREVIEW_LEDGER_FILE=""
@@ -82,6 +83,7 @@ readonly PROTECTED_SW_DOMAINS=(
 )
 
 prepare_clean_preview_file() {
+    CLEAN_PREVIEW_WRITE_FAILED=false
     EXPORT_LIST_FILE="$CLEAN_PREVIEW_FINAL_FILE"
     CLEAN_PREVIEW_STAGING_FILE=""
     CLEAN_PREVIEW_LEDGER_FILE=""
@@ -95,7 +97,7 @@ prepare_clean_preview_file() {
         MOLE_TEMP_FILES+=("$CLEAN_PREVIEW_STAGING_FILE")
         EXPORT_LIST_FILE="$CLEAN_PREVIEW_STAGING_FILE"
     else
-        ensure_user_file "$EXPORT_LIST_FILE"
+        ensure_user_file "$EXPORT_LIST_FILE" 2> /dev/null || return 1
     fi
 
     CLEAN_PREVIEW_LEDGER_FILE=$(create_temp_file) || return 1
@@ -495,8 +497,14 @@ emit_deduplicated_dry_run_ledger() {
     done
 }
 
+# Keep counting the ledger even if the optional detailed export fails.
+clean_preview_write_failed() {
+    CLEAN_PREVIEW_WRITE_FAILED=true
+    EXPORT_LIST_FILE=/dev/null
+}
+
 write_clean_preview_header() {
-    cat > "$EXPORT_LIST_FILE" << EOF
+    cat 2> /dev/null > "$EXPORT_LIST_FILE" << EOF || clean_preview_write_failed
 # Mole Cleanup Preview - $(date '+%Y-%m-%d %H:%M:%S')
 #
 # How to protect files:
@@ -531,8 +539,8 @@ render_clean_preview_from_ledger() {
             IFS= read -r -d '' path &&
             IFS= read -r -d '' covered_by; do
             if [[ "$section" != "$current_rendered_section" ]]; then
-                echo "" >> "$EXPORT_LIST_FILE"
-                echo "=== $section ===" >> "$EXPORT_LIST_FILE"
+                echo "" 2> /dev/null >> "$EXPORT_LIST_FILE" || clean_preview_write_failed
+                echo "=== $section ===" 2> /dev/null >> "$EXPORT_LIST_FILE" || clean_preview_write_failed
                 current_rendered_section="$section"
                 if [[ ${#seen_sections[@]} -eq 0 ]] || ! mole_identity_in_list "$section" "${seen_sections[@]}"; then
                     seen_sections+=("$section")
@@ -551,9 +559,9 @@ render_clean_preview_from_ledger() {
                 item_note+=", counted under $covered_by"
             fi
             if [[ "$size_known" == "true" ]]; then
-                echo "$path  # $(bytes_to_human "$((size_kb * 1024))")$item_note" >> "$EXPORT_LIST_FILE"
+                echo "$path  # $(bytes_to_human "$((size_kb * 1024))")$item_note" 2> /dev/null >> "$EXPORT_LIST_FILE" || clean_preview_write_failed
             else
-                echo "$path  # size unknown$item_note" >> "$EXPORT_LIST_FILE"
+                echo "$path  # size unknown$item_note" 2> /dev/null >> "$EXPORT_LIST_FILE" || clean_preview_write_failed
                 [[ -n "$covered_by" ]] || unknown_size_count=$((unknown_size_count + 1))
             fi
             [[ -z "$covered_by" ]] || continue
@@ -2244,7 +2252,7 @@ perform_cleanup() {
                 echo "# Potential cleanup: ${potential_label}"
                 echo "# Items: $files_cleaned"
                 echo "# Categories: $total_items"
-            } >> "$EXPORT_LIST_FILE"
+            } 2> /dev/null >> "$EXPORT_LIST_FILE" || clean_preview_write_failed
 
         else
             if [[ ${MOLE_CLEAN_SIZING_TIMEOUTS:-0} -gt 0 ]]; then
@@ -2290,15 +2298,12 @@ perform_cleanup() {
         done < <(emit_free_space_summary "$initial_free_space_kb" "$free_space_target" "$final_disk_free_kb")
     fi
 
-    if [[ "$DRY_RUN" == "true" &&
-        ($total_size_cleaned -gt 0 || "$DRY_RUN_TOTAL_PARTIAL" == "true" || $files_cleaned -gt 0) ]]; then
-        if publish_clean_preview_file; then
+    if [[ "$DRY_RUN" == "true" && "$CLEAN_PREVIEW_WRITE_FAILED" == false ]]; then
+        if ! publish_clean_preview_file; then
+            CLEAN_PREVIEW_WRITE_FAILED=true
+        elif [[ $total_size_cleaned -gt 0 || "$DRY_RUN_TOTAL_PARTIAL" == "true" || $files_cleaned -gt 0 ]]; then
             summary_details+=("Detailed file list: ${GRAY}$CLEAN_PREVIEW_FINAL_FILE${NC}")
-        else
-            summary_details+=("Cleanup preview file could not be written safely")
         fi
-    elif [[ "$DRY_RUN" == "true" ]]; then
-        publish_clean_preview_file || true
     fi
 
     if [[ ${#DEFERRED_CLEANUP_FAMILIES[@]} -gt 0 ]]; then
@@ -2362,6 +2367,12 @@ perform_cleanup() {
     fi
     printf '\n'
 
+    if [[ "$DRY_RUN" == true && "$CLEAN_PREVIEW_WRITE_FAILED" == true ]]; then
+        echo "Cleanup preview list was not updated. Check write access to ~/.config/mole/clean-list.txt." >&2
+        if [[ "$cleanup_cancel_rc" -eq 0 ]]; then
+            return 1
+        fi
+    fi
     return "$cleanup_cancel_rc"
 }
 
